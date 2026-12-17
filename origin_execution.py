@@ -89,7 +89,11 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
         counts.extend(normalize_counts(result.get_counts_list(DataBase.Binary), 1, shots))
         task = {"circuit_index": index, "job_id": job.job_id(), "job_status": "FINISHED"}
         for field in ("mapping_qprog", "mapping_qubit", "src_qubits", "target_cbits", "measure_qubits"):
-            task[field] = getattr(result, field)()
+            try:
+                task[field] = getattr(result, field)()
+            except (IndexError, KeyError):
+                task[field] = None
+                task.setdefault("missing_metadata", []).append(field)
         tasks.append(task)
     metadata = {"provider": "originq", "job_id": saved_ids[0], "job_ids": saved_ids,
                 "tasks": tasks, "job_status": "FINISHED", "submission_mode": "per_circuit",

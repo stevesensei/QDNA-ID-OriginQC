@@ -175,6 +175,21 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(callback.call_count, 10)
         callback.assert_any_call(2, "new-job")
 
+    def test_missing_optional_metadata_does_not_discard_counts(self):
+        job, service = Mock(), Mock()
+        job.job_id.return_value = "existing"
+        result = cloud_result()
+        result.mapping_qubit.side_effect = IndexError("field was not returned")
+        job.query.return_value = result
+        with patch.object(devices, "get_runtime_service", return_value=service), \
+             patch.object(execution, "QCloudJob", return_value=job):
+            counts, metadata = execution.execute("QPU", circuits.generate_session_circuits("s"),
+                                                  256, [3, 4], job_ids=["existing"] * 12)
+        self.assertEqual(len(counts), 12)
+        self.assertIsNone(metadata["tasks"][0]["mapping_qubit"])
+        self.assertIn("mapping_qubit", metadata["tasks"][0]["missing_metadata"])
+        service.backend.assert_not_called()
+
     def test_failed_and_timeout_tasks_stop(self):
         job = Mock()
         job.job_id.return_value = "existing"

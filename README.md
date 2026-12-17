@@ -52,7 +52,7 @@ Linux/macOS 使用 `export QC_API="<本源量子 API key>"`。
 从实际返回的设备列表选择后端，例如：
 
 ```powershell
-.\.venv\Scripts\python.exe challenge.py --backend PQPUMESH8 --shots 256 --seed qdna-baseline-01
+.\.venv\Scripts\python.exe challenge.py --backend PQPUMESH8 --shots 1024 --seed qdna-baseline-01
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
@@ -62,6 +62,8 @@ Linux/macOS 使用 `export QC_API="<本源量子 API key>"`。
 这与原 IBM 的单次批量任务在调度方式上不同，跨平台实验应记录和考虑时间漂移。
 本源平台将 `PQPUMESH8` 标为光量子计算机；如需与论文超导硬件对应，应从 `--list` 中
 选择可实际提交的 `WK_C180*` 超导后端。不同架构的标定字段与噪声指纹不可直接等同。
+当前验证按用户指示使用较快的 `PQPUMESH8`。此前指定的超导资源为 `WK_C180_3`，
+已受理两条 Bell 任务，但尚未取得完整超导会话结果；本轮不再追加超导提交。
 省略 `--backend` 时按 `QDNA_BACKEND` 环境变量或可用设备名的稳定顺序选择；
 平台未提供队列长度，此处不声称选择了最短队列。
 
