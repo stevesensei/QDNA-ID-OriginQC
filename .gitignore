@@ -1,0 +1,11 @@
+.venv/
+qdnaidex/
+__pycache__/
+*.py[cod]
+.idea/
+.env
+.env.*
+!.env.example
+qdna_keys/
+qdna_sessions/
+seeds_store.json

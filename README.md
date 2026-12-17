@@ -69,12 +69,18 @@ Copy code
 git clone https://github.com/osamah-nn/qDNA-ID.git
 cd qDNA-ID
 
-# (Optional) create environment
-python -m venv qdnaidex
-source qdnaidex/bin/activate   # or .\qdnaidex\Scripts\activate on Windows
+# Create environment (Python 3.11, matching qdna_id.yml)
+python3.11 -m venv .venv      # Windows: py -3.11 -m venv .venv
+source .venv/bin/activate    # PowerShell: .\.venv\Scripts\Activate.ps1
 
 # Install dependencies
-pip install -r qdna_id.yml
+python -m pip install -r requirements.txt
+```
+
+`qdna_id.yml` is a Conda environment file, not a pip requirements file.
+`requirements.txt` preserves its package versions except for `requests==2.32.4`
+(required by the IBM SDK), and adds APScheduler 3.x for `config.py`.
+
 Dependencies:
 qiskit, qiskit-ibm-runtime, cryptography, numpy, streamlit, pandas
 
