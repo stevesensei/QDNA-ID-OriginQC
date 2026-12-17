@@ -29,7 +29,7 @@ def job_dispatch():
     logger.info("Dispatcher @ %s", datetime.now(timezone.utc).isoformat())
     devs = devices.list_real_devices()
     if not devs:
-        logger.error("No real IBM devices available. Aborting this cycle.")
+        logger.error("No real OriginQ devices available. Aborting this cycle.")
         return
     shots = _norm(DEFAULT_SHOTS)
     for i, d in enumerate(devs):
@@ -37,7 +37,7 @@ def job_dispatch():
             logger.info("Running on %s (shots=%d)", d["name"], shots)
             run_session_on_hardware(backend=d["name"], shots=shots)
         except Exception as e:
-            logger.exception("Error on %s: %s", d["name"], e)
+            logger.error("Error on %s: %s", d["name"], devices.safe_error(e))
         if i < len(devs)-1:
             time.sleep(STAGGER_SECONDS)
 

@@ -1,9 +1,5 @@
-# Python 3.11; versions from qdna_id.yml's pip dependencies.
-qiskit==2.2.1
-qiskit-aer==0.17.2
-qiskit-ibm-runtime==0.42.0
-ibm-cloud-sdk-core==3.24.2
-ibm-platform-services==0.69.0
+# Python 3.11; OriginQ native execution (no IBM account or Qiskit required).
+pyqpanda3==0.5.1
 numpy==2.3.3
 scipy==1.16.2
 pandas==2.3.3
@@ -12,7 +8,6 @@ tenacity==9.1.2
 protobuf==6.32.1
 cryptography==46.0.2
 streamlit==1.50.0
-# ibm-cloud-sdk-core 3.24.2 requires requests>=2.32.4.
 requests==2.32.4
 typing-extensions==4.15.0
 pydantic==2.12.0

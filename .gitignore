@@ -8,4 +8,5 @@ __pycache__/
 !.env.example
 qdna_keys/
 qdna_sessions/
+qdna_jobs/
 seeds_store.json

@@ -5,7 +5,7 @@ Developed by: Osamah N. Neamah
 
 
 Streamlit dashboard (hardware-first):
-- List available IBM devices & queues
+- List available OriginQ real devices
 - Run a session on real hardware (auto-pick or selected)
 - Time-series analytics for features per device (not raw file dumps)
 - One-click verification (per session or bulk for a backend)
@@ -55,7 +55,7 @@ def _paths_for_id(backend: str, qdna_id: str) -> Dict[str, str]:
     }
 
 def _parse_timestamp_from_qdna(qdna_id: str) -> dt.datetime:
-    ts = qdna_id.replace("QDNAID", "")
+    ts = qdna_id.replace("QDNAID", "").split("_")[0]
     return dt.datetime.strptime(ts, "%Y%m%d%H%M%S")
 
 def _load_features_df(backend: str) -> pd.DataFrame:
@@ -207,9 +207,9 @@ and scientific reproducibility initiatives.
 
 # -------------------- Sidebar: Connection (token-only) --------------------
 st.sidebar.header("Connection")
-token_present = bool(os.environ.get("QISKIT_IBM_RUNTIME_API_TOKEN"))
+token_present = bool(devices.api_key())
 if not token_present:
-    st.sidebar.error("QISKIT_IBM_RUNTIME_API_TOKEN is not set. Set it and reload the app.")
+    st.sidebar.error("QC_API is not set. Set your OriginQ API key and reload the app.")
 if st.sidebar.button("Diagnose connection"):
     try:
         info = devices.diagnose_connection()
@@ -219,27 +219,32 @@ if st.sidebar.button("Diagnose connection"):
         st.sidebar.error(f"Diagnose failed: {e}")
 
 # -------------------- Sidebar: Devices --------------------
-st.sidebar.header("Available IBM Devices")
+st.sidebar.header("Available OriginQ Devices")
 try:
     devs = devices.list_real_devices()
     if not devs:
-        st.sidebar.error("No real IBM devices visible. Check token (see Connection above).")
+        st.sidebar.error("No real OriginQ devices visible. Check QC_API (see Connection above).")
     else:
         for d in devs:
-            st.sidebar.write(f"- **{d['name']}** · qubits: {d['num_qubits']} · queue: {d['queue']}")
+            st.sidebar.write(f"- **{d['name']}** · qubits: {d['num_qubits']}")
 except Exception as e:
-    st.sidebar.error(str(e))
+    st.sidebar.error(devices.safe_error(e))
     devs = []
 
 # -------------------- Sidebar: Run --------------------
 st.sidebar.header("Run on Hardware")
 shots = st.sidebar.slider("Shots", 256, 1024, 1024, 64)
+fixed_seed = st.sidebar.text_input("Circuit seed (optional)", value=os.environ.get("QDNA_SEED", ""))
 options = ["(auto-pick)"] + [d["name"] for d in devs]
 pick = st.sidebar.selectbox("Select backend", options)
 if st.sidebar.button("Run session"):
     backend = None if pick == "(auto-pick)" else pick
-    with st.spinner("Submitting circuits to IBM hardware..."):
-        out = run_session_on_hardware(backend=backend, shots=shots)
+    try:
+        with st.spinner("Submitting circuits to OriginQ hardware..."):
+            out = run_session_on_hardware(backend=backend, shots=shots, seed=fixed_seed or None)
+    except Exception as exc:
+        st.error(devices.safe_error(exc))
+        st.stop()
     st.success(f"Run complete on {out['selected_backend']}")
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -249,6 +254,7 @@ if st.sidebar.button("Run session"):
     with col3:
         st.metric("CHSH S", f"{out['features'].get('chsh_S', '—')}")
     st.caption("Session stored under qdna_sessions/<backend>/QDNAID..._{raw|features|sign}.json")
+    st.caption(f"OriginQ job: {out['raw']['provenance']['execution']['job_id']}")
 
 st.markdown("---")
 
@@ -326,8 +332,8 @@ with tab_analytics:
                     last_S = view["chsh_S"].dropna().tail(1)
                     if not last_S.empty:
                         s_val = last_S.iloc[0]
-                        color = "🟢" if s_val >= 2.0 else "🟠" if 1.8 <= s_val < 2.0 else "🔴"
-                        st.markdown(f"**Latest CHSH S:** {color} `{s_val:.3f}`  (threshold 2.0)")
+                        color = "🟢" if abs(s_val) > 2.0 else "🟠" if abs(s_val) >= 1.8 else "🔴"
+                        st.markdown(f"**Latest CHSH S:** {color} `{s_val:.3f}`  (point estimate: |S| > 2)")
 
                 for m in metrics:
                     if m in view.columns:

@@ -6,14 +6,8 @@ dependencies:
   - python=3.11
   - pip
   - pip:
-      # ==== Qiskit Core & Runtime ====
-      - qiskit==2.2.1
-      - qiskit-aer==0.17.2
-      - qiskit-ibm-runtime==0.42.0
-      
-      # ==== IBM Cloud SDKs ====
-      - ibm-cloud-sdk-core==3.24.2
-      - ibm-platform-services==0.69.0
+      # ==== OriginQ Native SDK ====
+      - pyqpanda3==0.5.1
 
       # ==== Math / Science Stack ====
       - numpy==2.3.3
@@ -32,7 +26,7 @@ dependencies:
       - streamlit==1.50.0
 
       # ==== Utility / Compatibility ====
-      - requests==2.32.3
+      - requests==2.32.4
       - typing-extensions==4.15.0
       - pydantic==2.12.0
       - pydantic-core==2.41.1
@@ -42,9 +36,10 @@ dependencies:
       
       # ==== Machine Learning ====
       - scikit-learn==1.5.2
+      - APScheduler>=3.10,<4
 # ---- Metadata ----
 # Author: Osamah N. Neamah
 # Project: QDNA-ID™ 
 # Generated: 2025-10-12
-# Description: Verified conda environment for IBM Quantum Runtime + feature extraction
+# Description: OriginQ QCloud native execution + feature extraction
 

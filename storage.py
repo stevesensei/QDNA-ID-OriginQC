@@ -8,10 +8,14 @@ Storage:
 - Files: QDNAID<timestamp>_{raw|features|sign}.json
 """
 
-import os, json
+import os, json, hashlib
 from typing import Tuple
 
 ROOT_DIR = "qdna_sessions"
+
+
+def raw_sha256(raw_obj: dict) -> str:
+    return hashlib.sha256(json.dumps(raw_obj, sort_keys=True).encode()).hexdigest()
 
 def _ensure_dir(backend_name: str) -> str:
     d = os.path.join(ROOT_DIR, backend_name)

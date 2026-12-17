@@ -1,183 +1,150 @@
-🧬 QDNA-ID — Quantum Device Native Authentication  
-**Developed by:** Osamah N. Neamah  
-**Institution:** Department of Mechatronic Engineering, Graduate Institute, Karabuk University, Karabuk, Turkey. 
+# QDNA-ID — 本源量子平台移植版
 
-> A quantum provenance dashboard that links physical device behavior  
-> to cryptographically verifiable, signed fingerprints.  
-> **A complete trust chain connecting physical quantum behavior to digital verification.**
-> **The code shown here is a simplified V0 example only and does not represent the exact workings. The dataset shown is the same data used for the Proof-of-Concept tests.**
----
+原研究与公开 PoC 作者：**Osamah N. Neamah，Karabuk University**。论文：
+[QDNA-ID: Quantum Device Native Authentication](https://arxiv.org/abs/2511.17692)。
+本仓库将原 IBM 执行路径替换为本源量子 **pyqpanda3 0.5.1 / QCloudService**，
+保留统计指纹、RSA/HMAC 签名、JSON 存储、Streamlit 分析界面和调度入口。
 
-## Citation
+## 移植范围与实验含义
 
-If you use QDNA-ID in your research, please cite:
-**QDNA-ID: Quantum Device Native Authentication**, http://arxiv.org/abs/2511.17692.
+公开代码自述为简化 V0，**不等于论文的完整实验实现**。此版移植其原有的每轮 12 条二比特线路：
+4 条 Bell、4 条 CHSH（设置 0/1/2/3 各一次）、4 条随机 RX/RY + CNOT。
+保持门角度、随机种子到随机数的映射、线路顺序和计数对应关系。
+论文中提及的 Ramsey、门压力、串扰等完整线路族和全部统计指标未在原公开代码中实现，
+本次迁移也不将其标为已复现。
 
-----
-## 🧠 Project Overview
+CHSH 使用 `S = E00 + E01 + E10 - E11`，理想值为 `2√2`。
+`chsh_violation` 表示点估计 `abs(S) > 2`，等于 2 不算违背。
+有限 shots 下还需置信区间与重复实验才能作统计判断。
+**远程返回的 CHSH 数据不能单独证明服务没有使用模拟器，也不是无漏洞设备无关认证。**
+这里的真机选择依赖平台的芯片元数据和任务记录；本地 RSA 签名证明文件完整性，
+并非本源平台签发的硬件证明。
 
-**QDNA-ID** introduces a *quantum provenance* framework that couples quantum hardware behavior with  
-digitally verifiable cryptographic records. Each quantum execution generates a **fingerprint** that is:
+## 安装与密钥
 
-1. **Measured** on a *real* IBM Quantum device.  
-2. **Characterized** by quantum-mechanical metrics (e.g., CHSH S-value).  
-3. **Encoded** into a deterministic feature vector.  
-4. **Digitally signed & timestamped** using HMAC-SHA256 and RSA-PSS-SHA256.  
-5. **Stored and verifiable** as a reproducible provenance record.
+推荐 Python 3.11。Windows PowerShell：
 
-This provides **a measurable and cryptographically sealed identity** for each quantum device run —  
-bridging *physical* quantum entropy with *digital* cryptographic trust.
-
----
-
-## 🧩 Key Features
-
-- ✅ **Hardware-based measurement** (no simulators; tested on real IBM Quantum devices).  
-- 🔐 **Dual cryptographic signatures** — HMAC-SHA256 (symmetric) & RSA-PSS-SHA256 (asymmetric).  
-- 📈 **CHSH-S Quantum Verification** — non-classical correlation score (≥ 2.0 required).  
-- 🧾 **Provenance Metadata** — full environment capture: runtime versions, device ID, timestamps.  
-- 🧮 **Feature Extraction** — converts raw counts to structured quantum fingerprints.  
-- 🗃️ **Hierarchical Storage** —  
-qdna_sessions/<backend>/
-├── <QDNAID>_raw.json
-├── <QDNAID>_features.json
-└── <QDNAID>_sign.json
-
-ruby
-Copy code
-- 🌐 **Streamlit Dashboard** — live display of CHSH metrics, signatures, and device provenance.
-
----
-
-## 🧪 Technical Stack
-
-| Layer | Technology | Purpose |
-|:------|:------------|:--------|
-| Quantum Execution | [Qiskit](https://qiskit.org/) | Circuit transpilation and IBM backend interface |
-| Runtime | `qiskit_ibm_runtime.SamplerV2` | Hardware job submission |
-| Cryptography | `cryptography.hazmat` | HMAC & RSA (SHA-256) |
-| Visualization | `Streamlit` | Interactive provenance dashboard |
-| Storage | JSON + filesystem | Immutable provenance store |
-| Environment | Python ≥ 3.10 | Recommended for full reproducibility |
-
----
-
-## ⚙️ Installation
-
-```bash
-# Clone repository
-git clone https://github.com/osamah-nn/qDNA-ID.git
-cd qDNA-ID
-
-# Create environment (Python 3.11, matching qdna_id.yml)
-python3.11 -m venv .venv      # Windows: py -3.11 -m venv .venv
-source .venv/bin/activate    # PowerShell: .\.venv\Scripts\Activate.ps1
-
-# Install dependencies
-python -m pip install -r requirements.txt
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`qdna_id.yml` is a Conda environment file, not a pip requirements file.
-`requirements.txt` preserves its package versions except for `requests==2.32.4`
-(required by the IBM SDK), and adds APScheduler 3.x for `config.py`.
+使用已有的 **`QC_API`** 环境变量，无需 IBM 账号或令牌。优先读当前进程变量，Windows 下
+再读取用户级、系统级变量，兼容桌面程序尚未继承系统变量的情况。密钥不写入代码、
+诊断输出或实验存档。若尚未配置，可在当前 PowerShell 设置：
 
-Dependencies:
-qiskit, qiskit-ibm-runtime, cryptography, numpy, streamlit, pandas
+```powershell
+$env:QC_API = "<本源量子 API key>"
+```
 
+Linux/macOS 使用 `export QC_API="<本源量子 API key>"`。
+`qdna_id.yml` 是与 pip 依赖相对应的 Conda 环境文件。
 
-🔑 Environment Configuration
-Before running, set cryptographic and IBM environment variables:
-Copy code
-IBM (Configure devices.py by your IBM Cloud ConfigurationS)
-# === Your static configuration (with ENV overrides allowed) === 
-# Windows
-setx QISKIT_IBM_RUNTIME_API_TOKEN "Your API IBM TOKEN"
-# Linux 
-export QISKIT_IBM_RUNTIME_API_TOKEN="Your API IBM TOKEN"
-🚀 Running a Quantum Session
-Run directly from command line:
+## 运行
 
-bash
-Copy code
-python challenge.py --backend ibm_torino --shots 1024
-Output Example
+先只查询连接与可用真机，不提交计算任务：
 
-ini
-Copy code
-CHSH_S=2.39
-RAW_FILE=qdna_sessions/ibm_kyiv/QDNAID20251017163045_raw.json
-FEATURES_FILE=qdna_sessions/ibm_kyiv/QDNAID20251017163045_features.json
-SIGN_FILE=qdna_sessions/ibm_kyiv/QDNAID20251017163045_sign.json
-Or start the dashboard:
+```powershell
+.\.venv\Scripts\python.exe challenge.py --diagnose
+.\.venv\Scripts\python.exe challenge.py --list
+```
 
-bash
-Copy code
-streamlit run app.py
-📊 Output Files
-File	Description
-*_raw.json	Original quantum counts + full provenance metadata
-*_features.json	Extracted metrics including chsh_S
-*_sign.json	Digital signatures (HMAC + RSA) + pubkey fingerprint
+从实际返回的设备列表选择后端，例如：
 
-🔬 Quantum Provenance Workflow
-java
-Copy code
-Quantum Hardware → Counts → CHSH Verification
-       ↓
- Feature Vectorization
-       ↓
- Cryptographic Signing (HMAC + RSA)
-       ↓
- Provenance Store (Immutable JSON)
-       ↓
- Streamlit Dashboard / Verification API
-Each record forms a verifiable “QDNA-ID” chain, connecting physical behavior
-to digital authentication — enabling reproducibility, security, and trust.
+```powershell
+.\.venv\Scripts\python.exe challenge.py --backend PQPUMESH8 --shots 256 --seed qdna-baseline-01
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
 
-🧾 Example Signatures Block
-json
-Copy code
-"signatures": {
-  "hmac_sha256": "b4e9b1f...c74",
-  "rsa_sha256_hex": "9d3b...1f",
-  "algorithms": {
-    "hmac": "HMAC-SHA256",
-    "rsa": "RSA-PSS-SHA256"
-  },
-  "key_ids": {
-    "hmac": "dev-hmac-01",
-    "rsa": "dev-rsa-01"
-  },
-  "pubkey_fingerprint_sha256": "e3c0...9fa",
-  "created_at_utc": "2025-10-17T15:23:12Z"
-}
-🧮 Academic Context
-Discipline: Quantum Computing, Cryptography, Provenance Informatics
+每轮依次提交 12 条线路，每条线路对应独立任务 ID；`--shots` 为**每条线路**的 shots（256–1024），会使用平台计算额度。
+开发与回归验证使用下方离线测试命令。真机示例和定时调度会产生费用，仅在明确决定开展付费实验后运行。
+当前 `PQPUMESH8` 的批量接口实测仅返回第一条线路的结果，因此使用逐线路提交，避免结果错配。
+这与原 IBM 的单次批量任务在调度方式上不同，跨平台实验应记录和考虑时间漂移。
+本源平台将 `PQPUMESH8` 标为光量子计算机；如需与论文超导硬件对应，应从 `--list` 中
+选择可实际提交的 `WK_C180*` 超导后端。不同架构的标定字段与噪声指纹不可直接等同。
+省略 `--backend` 时按 `QDNA_BACKEND` 环境变量或可用设备名的稳定顺序选择；
+平台未提供队列长度，此处不声称选择了最短队列。
 
-Institution: Karabuk University
+为比较设备噪声，默认按拓扑选取编号排序最前的可用相连物理比特对。
+可用 `--qubits 3,4` 或 `QDNA_QUBITS=3,4` 固定比特，需保证在所选芯片上可用且相连。
+同一设备跨轮比较时应保持比特对、种子、编译设置一致，并检查云端返回的实际映射。
+`--seed` 或 `QDNA_SEED` 可固定种子；留空则每轮产生新种子。仪表盘同样支持输入固定种子。
+默认开启映射、指定物理比特块，关闭线路优化、读出误差缓解和串扰抑制，
+防止处理过程掩盖待测噪声。实际编译仍由平台执行，返回的映射线路会一起存档。
 
-Research Group: Quantum Provenance Initiative
+## 排队、失败与恢复
 
+`--timeout 1800`、`--poll-interval 5` 控制轮询期限和间隔（秒）。提交后立即保存任务 ID：
 
-Lead Developer: Osamah N. Neamah
+```text
+qdna_jobs/QDNAID<UTC时间>_<随机后缀>.json
+```
 
-This project serves as an academic Proof-of-Concept (PoC) — demonstrating a full-chain
-quantum trust model from hardware to digital signature.
+排队超时、网络中断或本地存档失败后，继续**同一轮实验**：
 
-⚠️ License & Notice
-© 2025 QDNA-ID — Academic PoC License
+```powershell
+.\.venv\Scripts\python.exe challenge.py --resume .\qdna_jobs\QDNAID<时间>_<后缀>.json
+```
 
-This work is provided for academic and research use only.
-Unauthorized commercial use, redistribution, or derivative production is prohibited
-without explicit written consent from the author.
+恢复使用保存的设备、shots、种子和比特对；已有任务 ID 的线路只查询，不重复提交，
+尚未提交的线路会继续提交。全部任务已有 ID 时，即使设备后来下线，也可查询已有任务。
+不要把上例尖括号占位符直接当作路径。若首次提交阶段失败且 `job_ids` 全为空，不能恢复；
+先检查平台任务历史，确认是否被受理，避免重复计费。
+平台错误如 `resource is null` 会原样脱敏报告，设备“可见/可用”不保证该账号提交时有可分配资源。
+程序不会自动换设备重试或改用模拟器。
 
-📬 Contact
-Author: Osamah N. Neamah
+显式请求平台 `probCount` 原始计数字段，并兼容 SDK 返回的十六进制态标签。
+任务必须成功返回 12 份原始整数计数，每份总数等于 shots；不将概率舍入为计数，
+也不复制一条结果冒充多个实验。线路索引、任务 ID 与计数一一对应。
 
-Institution: Karabuk University — Quantum Provenance Initiative
+## 实验存档和验证
 
-Email: osamannehme@gmail.com
+```text
+qdna_sessions/<backend>/
+  QDNAID<时间>_<后缀>_raw.json
+  QDNAID<时间>_<后缀>_features.json
+  QDNAID<时间>_<后缀>_sign.json
+```
 
-LinkedIn: linkedin.com/in/osamah-n-neamah-b2774118b
+原始文件保存整数计数、种子、12 条 OriginIR、SDK 版本、芯片拓扑与标定快照、
+平台任务 ID、提交选项和平台返回的物理比特映射。快照为提交前查询的标定信息，
+不等于平台保证的执行时实时标定。
+RSA 签名同时绑定特征与整个 raw JSON 的 SHA-256，验证时检查原始文件哈希并重算特征。
+历史 IBM 文件仍可读，其旧签名只覆盖原特征，不能追溯性地获得新格式的原始数据保护。
 
-Website: qdnaid.org (coming soon)
+```python
+from verification import verify
+report = verify("qdna_sessions", "<backend>", "<QDNAID>")
+print(report["ok"], report["checks"])
+```
+
+RSA 密钥默认加载/创建于 `qdna_keys/`。可通过 `QDNA_RSA_PRIV_PEM` 和
+`QDNA_RSA_PUB_PEM` 指定已有私钥、公钥文件；独立验证时应指定可信公钥。
+HMAC 为可选项，仅在设置 `QDNA_HMAC_KEY` 时启用，不复用 `QC_API` 作为签名密钥。
+缺失 RSA 签名或公钥不会被报告为验证通过。签名验证与 CHSH 违背是两个独立的检查。
+
+`python config.py` 可启动定时真机采集（默认每 12 小时）；这会持续提交任务并使用额度。
+`QDNA_RUN_INTERVAL_HOURS`、`QDNA_STAGGER_SECONDS`、`QDNA_SHOTS` 可调整调度。
+
+## 验证迁移
+
+离线回归不访问云端、不消耗额度：
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+覆盖理想 CHSH 值、随机门与原始数学语义的一致性、位序、种子重放、真实设备筛选、
+原始计数校验、提交选项、失败/超时、不重复提交的恢复路径，以及存档签名和篡改检测。
+本地模拟仅用于这些测试，生产采集入口仅允许真机。
+实际云端验证状态见 [本次验证记录](docs/originq-validation.md)。
+
+## 接口依据与引用
+
+- [本源 QCloudService / QCloudOptions 官方接口](https://qcloud.originqc.com.cn/document/pyqpanda3-docs/zh/api/qcloud/service)
+- [本源量子云计算教程](https://qcloud.originqc.com.cn/document/pyqpanda3-docs/zh/tutorial/cloud-computing)
+- [本源 QCloudJob 官方接口](https://qcloud.originqc.com.cn/document/pyqpanda3-docs/zh/api/qcloud/job)
+- [本源平台设备类型说明](https://qcloud.originqc.com.cn/en/ai/runtime_mcp)
+- [原论文](https://arxiv.org/abs/2511.17692)
+
+本项目原作者及原研究署名保持不变。使用与再分发受仓库 [LICENSE](LICENSE) 约束。

@@ -8,7 +8,7 @@ Feature extraction:
 - Probability variance (per-circuit)
 - Drift of dominant outcome
 - Imbalance index
-- CHSH S (S >= 2.0 indicates violation)
+- CHSH S (abs(S) > 2.0 indicates a point-estimate violation)
 """
 
 import math, numpy as np
@@ -65,7 +65,7 @@ def feature_vector_from_session(results_list: List[Dict[str,int]], circuit_types
     drift_sum = sum(abs(dom[i]-dom[i-1]) for i in range(1, len(dom))) if dom else 0.0
 
     chsh_S = compute_chsh_S(chsh_pairs)
-    chsh_violation = (not math.isnan(chsh_S)) and (chsh_S >= 2.0)
+    chsh_violation = (not math.isnan(chsh_S)) and (abs(chsh_S) > 2.0)
 
     return {
         "avg_entropy": float(np.mean(entropies)) if entropies else 0.0,

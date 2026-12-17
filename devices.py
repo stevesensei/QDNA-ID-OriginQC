@@ -1,185 +1,117 @@
-# devices.py
-"""
-Project Title: QDNA-ID: Quantum Device Native Authentication
-Developed by: Osamah N. Neamah
-Department of Mechatronic Engineering, Graduate Institute, Karabuk University, Karabuk, Turkey
+"""OriginQ QCloud discovery and authentication (QC_API only)."""
 
-IBM Quantum device discovery & connection helpers
-(Token-only via QISKIT_IBM_RUNTIME_API_TOKEN; auto-pick channel)
-"""
-
-from typing import List, Dict, Optional
 import os
+from typing import Optional
 
-__all__ = [
-    "get_runtime_service",
-    "list_real_devices",
-    "pick_best_device",
-    "diagnose_connection",
-    "active_channel",
-    "PROJECT_NAME",
-    "INSTANCE_NAME",
-]
-
-# Identity for provenance only (not used for auth)
-PROJECT_NAME = "quantum-lab-karabuk"
-INSTANCE_NAME = "token_only"  # label only; NOT used for connection
-
-# Cache
+PROJECT_NAME = "qdna-id-originq"
+INSTANCE_NAME = "originq_qcloud"
 _service_cache = None
-_active_channel = None  # "ibm_quantum_platform" or "ibm_cloud"
+SIMULATORS = {"full_amplitude", "partial_amplitude", "single_amplitude", "noise"}
 
-# Channels supported by the installed qiskit-ibm-runtime
-CHANNEL_CANDIDATES = ["ibm_quantum_platform", "ibm_cloud"]
+
+def api_key() -> str:
+    """Also read Windows user/system variables saved after this process started."""
+    value = os.environ.get("QC_API", "").strip()
+    if not value and os.name == "nt":
+        import winreg
+        locations = (
+            (winreg.HKEY_CURRENT_USER, r"Environment"),
+            (winreg.HKEY_LOCAL_MACHINE,
+             r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        )
+        for hive, path in locations:
+            try:
+                with winreg.OpenKey(hive, path) as key:
+                    value = str(winreg.QueryValueEx(key, "QC_API")[0]).strip()
+                if value:
+                    break
+            except OSError:
+                continue
+    return value
+
+
+def safe_error(exc: Exception) -> str:
+    message = str(exc)
+    key = api_key()
+    return message.replace(key, "[REDACTED]") if key else message
 
 
 def get_runtime_service():
-    """
-    Create (and cache) QiskitRuntimeService using ONLY QISKIT_IBM_RUNTIME_API_TOKEN.
-    Auto-tries accepted channels:
-      1) "ibm_quantum_platform"
-      2) "ibm_cloud"
-    No instance/CRN is ever passed.
-    """
-    global _service_cache, _active_channel
-    if _service_cache is not None:
-        return _service_cache
-
-    token = os.environ.get("QISKIT_IBM_RUNTIME_API_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("Missing QISKIT_IBM_RUNTIME_API_TOKEN environment variable.")
-
-    from qiskit_ibm_runtime import QiskitRuntimeService
-
-    errors = []
-    for ch in CHANNEL_CANDIDATES:
+    global _service_cache
+    if _service_cache is None:
+        key = api_key()
+        if not key:
+            raise RuntimeError("Missing QC_API environment variable.")
+        from pyqpanda3.qcloud import QCloudService
         try:
-            svc = QiskitRuntimeService(channel=ch, token=token)
-            _service_cache = svc
-            _active_channel = ch
-            return _service_cache
-        except Exception as e:
-            errors.append(f"{ch}: {e}")
-
-    raise RuntimeError(
-        "Failed to initialize QiskitRuntimeService with token-only. "
-        "Tried channels: " + " | ".join(errors)
-    )
+            _service_cache = QCloudService(key)
+        except Exception as exc:
+            raise RuntimeError("QCloud initialization failed: " + safe_error(exc)) from None
+    return _service_cache
 
 
-def active_channel() -> Optional[str]:
-    """Return the successfully used channel ('ibm_quantum_platform' or 'ibm_cloud')."""
-    return _active_channel
+def active_channel() -> str:
+    return "originq_qcloud"
 
 
-def _safe_backend_name(b) -> str:
-    n = getattr(b, "name", None)
-    if callable(n):
-        try:
-            return n()
-        except Exception:
-            pass
-    if isinstance(n, str):
-        return n
-    return getattr(b, "backend_name", None) or str(b)
-
-
-def _safe_num_qubits(b) -> Optional[int]:
-    cfg = None
-    conf_attr = getattr(b, "configuration", None)
-    if callable(conf_attr):
-        try:
-            cfg = conf_attr()
-        except Exception:
-            cfg = None
-    elif conf_attr is not None:
-        cfg = conf_attr
-    if cfg is not None:
-        return getattr(cfg, "num_qubits", None)
-    return getattr(b, "num_qubits", None)
-
-
-def _safe_is_simulator(b) -> bool:
-    cfg = None
-    conf_attr = getattr(b, "configuration", None)
-    if callable(conf_attr):
-        try:
-            cfg = conf_attr()
-        except Exception:
-            cfg = None
-    elif conf_attr is not None:
-        cfg = conf_attr
-    if cfg is not None:
-        return bool(getattr(cfg, "simulator", False))
-    return bool(getattr(b, "simulator", False))
-
-
-def _safe_queue_depth(b) -> int:
-    qlen = getattr(b, "pending_jobs", None)
-    if isinstance(qlen, int):
-        return qlen
-    try:
-        status = b.status() if callable(getattr(b, "status", None)) else None
-        pj = getattr(status, "pending_jobs", 0) if status is not None else 0
-        return int(pj or 0)
-    except Exception:
-        return 0
-
-
-def list_real_devices() -> List[Dict]:
-    """Return real, operational devices (no simulators)."""
-    svc = get_runtime_service()
-    try:
-        backs = svc.backends(operational=True)
-    except TypeError:
-        backs = svc.backends()
-
-    out: List[Dict] = []
-    for b in backs:
-        if _safe_is_simulator(b):
+def list_real_devices() -> list[dict]:
+    """Require real-chip metadata; never infer hardware from a backend name."""
+    service = get_runtime_service()
+    out = []
+    for name, available in service.backends().items():
+        if not available or name in SIMULATORS:
             continue
-        out.append({
-            "name": _safe_backend_name(b),
-            "num_qubits": _safe_num_qubits(b),
-            "queue": _safe_queue_depth(b),
-            "simulator": False,
-            "operational": True,
-        })
-    out.sort(key=lambda d: (d["queue"], -(d["num_qubits"] or 0)))
-    return out
+        try:
+            chip = service.backend(name).chip_info()
+        except RuntimeError as exc:
+            if "only for real QPU" in str(exc):
+                continue
+            raise RuntimeError(f"Cannot inspect {name}: {safe_error(exc)}") from None
+        if len(chip.available_qubits()) < 2:
+            continue
+        out.append({"name": name, "num_qubits": chip.qubits_num(),
+                    "chip_id": chip.chip_id(), "queue": None,
+                    "simulator": False, "operational": True})
+    return sorted(out, key=lambda item: item["name"])
 
 
 def pick_best_device(preferred: Optional[str] = None) -> str:
-    devs = list_real_devices()
-    if not devs:
-        raise RuntimeError("No real IBM devices available with the current token.")
+    preferred = preferred or os.environ.get("QDNA_BACKEND")
+    names = [item["name"] for item in list_real_devices()]
     if preferred:
-        names = [d["name"] for d in devs]
-        if preferred in names:
-            return preferred
-        raise RuntimeError(f"Preferred backend '{preferred}' not available. Available: {names}")
-    return devs[0]["name"]
+        if preferred not in names:
+            raise RuntimeError(f"Real backend {preferred!r} unavailable. Available: {names}")
+        return preferred
+    if not names:
+        raise RuntimeError("No available real OriginQ QPU with at least two qubits.")
+    # Queue lengths are not exposed here. Select deterministically.
+    return names[0]
 
 
-def diagnose_connection() -> Dict:
-    """Verbose connection/visibility diagnostics (token-only, auto channel)."""
-    info: Dict = {
-        "project_name": PROJECT_NAME,
-        "token_provided": bool(os.environ.get("QISKIT_IBM_RUNTIME_API_TOKEN")),
-    }
+def select_qubits(chip, requested=None) -> list[int]:
+    """Use a stable connected physical pair for comparable device fingerprints."""
+    available = set(chip.available_qubits())
+    edges = sorted({tuple(sorted(map(int, edge))) for edge in chip.get_chip_topology()
+                    if len(edge) == 2 and set(edge) <= available and edge[0] != edge[1]})
+    if requested is None and os.environ.get("QDNA_QUBITS"):
+        requested = [int(q.strip()) for q in os.environ["QDNA_QUBITS"].split(",")]
+    if requested is not None:
+        pair = list(requested)
+        if len(pair) != 2 or tuple(sorted(pair)) not in edges:
+            raise ValueError("QDNA_QUBITS/--qubits must name two available, connected physical qubits.")
+        return pair
+    if not edges:
+        raise RuntimeError("No available connected two-qubit block on this chip.")
+    return list(edges[0])
+
+
+def diagnose_connection() -> dict:
+    info = {"project_name": PROJECT_NAME, "token_provided": bool(api_key()),
+            "channel_used": active_channel()}
     try:
-        svc = get_runtime_service()
-        info["service_ok"] = True
-        info["channel_used"] = active_channel()
-        try:
-            backs = svc.backends()
-            real = [b for b in backs if not _safe_is_simulator(b)]
-            info["devices_count_total"] = len(backs)
-            info["devices_count_real"] = len(real)
-            info["device_names_real"] = [_safe_backend_name(b) for b in real]
-        except Exception as e_list:
-            info["list_error"] = str(e_list)
-    except Exception as e:
-        info["service_ok"] = False
-        info["service_error"] = str(e)
+        devs = list_real_devices()
+        info.update(service_ok=True, devices_count_real=len(devs),
+                    device_names_real=[d["name"] for d in devs])
+    except Exception as exc:
+        info.update(service_ok=False, service_error=safe_error(exc))
     return info

@@ -45,9 +45,12 @@ def _extract_signatures(sign_obj: Dict) -> Dict:
     }}
 
 
-def _compose_message(qdna_id: str, features_map: Dict) -> bytes:
+def _compose_message(qdna_id: str, features_map: Dict, raw_hash=None) -> bytes:
     """The canonical message that was signed."""
-    return json.dumps({"qdna_id": qdna_id, "features": features_map}, sort_keys=True).encode()
+    payload = {"qdna_id": qdna_id, "features": features_map}
+    if raw_hash is not None:
+        payload["raw_sha256"] = raw_hash
+    return json.dumps(payload, sort_keys=True).encode()
 
 
 def _verify_hmac(signatures: Dict, msg: bytes, hmac_env: str) -> str | bool:
@@ -169,7 +172,7 @@ def verify(
 
     features = feats.get("features", {})
     signatures = _extract_signatures(sign)
-    msg = _compose_message(qdna_id, features)
+    msg = _compose_message(qdna_id, features, signatures.get("raw_sha256"))
 
     # HMAC
     hmac_status = _verify_hmac(signatures, msg, hmac_env)
@@ -189,8 +192,25 @@ def verify(
         "provenance_present": provenance_present,
     }
 
-    # ok flag: only fail on explicit False. Informational strings don't flip ok.
-    ok = True
+    # New OriginQ records bind raw counts and cloud provenance into the signed payload.
+    # Legacy IBM records retain their original features-only verification behavior.
+    originq = raw.get("provenance", {}).get("provider") == "originq"
+    if originq or "raw_sha256" in signatures:
+        from storage import raw_sha256
+        from features import feature_vector_from_session
+        checks["raw_hash_match"] = signatures.get("raw_sha256") == raw_sha256(raw)
+        checks["identities_match"] = all(
+            obj.get("qdna_id") == qdna_id and obj.get("backend") == backend
+            for obj in (raw, feats, sign))
+        try:
+            recomputed = feature_vector_from_session(raw["raw_results"], raw["circuit_types"], raw["circuit_choices"])
+            checks["features_recomputed"] = recomputed == features
+        except (KeyError, TypeError, ValueError):
+            checks["features_recomputed"] = False
+        checks["rsa_required"] = rsa_status is True
+
+    # A missing signature/public key is not successful cryptographic verification.
+    ok = rsa_status is True
     for v in checks.values():
         if v is False:
             ok = False

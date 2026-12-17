@@ -1,0 +1,99 @@
+"""Strict raw-count QCloud execution; no simulation or probability reconstruction."""
+
+import math
+import time
+from numbers import Integral
+from pyqpanda3.qcloud import DataBase, JobStatus, QCloudJob, QCloudOptions
+
+import devices
+
+RESULT_KEYS = ["probCount", "mappingQprog", "mappingQubit", "srcQubits", "targetCbits", "measureQubits"]
+EXECUTION_OPTIONS = {"amend_flag": 0, "mapping": True, "optimization": False,
+                     "use_cz_pattern": False, "is_prob_counts": False}
+
+
+def normalize_counts(counts_list, expected: int, shots: int) -> list[dict[str, int]]:
+    if len(counts_list) != expected:
+        raise RuntimeError(f"Mismatched results: {len(counts_list)} for {expected} circuits.")
+    out = []
+    for counts in counts_list:
+        normalized = {}
+        for key, value in counts.items():
+            key = str(key).strip()
+            # Live 0.5.1 QPU responses can retain hex keys even with DataBase.Binary.
+            if key.startswith("0x"):
+                try:
+                    outcome = int(key, 16)
+                except ValueError:
+                    raise RuntimeError(f"Invalid hexadecimal outcome: {key!r}") from None
+                if not 0 <= outcome < 4:
+                    raise RuntimeError(f"Outcome outside two-qubit register: {key!r}")
+                key = f"{outcome:02b}"
+            if not key or any(bit not in "01" for bit in key) or len(key) > 2:
+                raise RuntimeError(f"Invalid two-qubit binary outcome: {key!r}")
+            if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+                raise RuntimeError("QCloud did not return nonnegative integer raw counts.")
+            key = key.zfill(2)
+            normalized[key] = normalized.get(key, 0) + int(value)
+        if sum(normalized.values()) != shots:
+            raise RuntimeError("Raw count total differs from requested shots; refusing to fabricate counts.")
+        out.append(normalized)
+    return out
+
+
+def wait_for_result(job, *, timeout: float, poll_interval: float):
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
+    if not math.isfinite(poll_interval) or poll_interval <= 0:
+        raise ValueError("poll_interval must be finite and positive")
+    deadline = time.monotonic() + timeout
+    while True:
+        result = job.query(keys=RESULT_KEYS)
+        status = result.job_status()
+        if status == JobStatus.FINISHED:
+            return result
+        if status == JobStatus.FAILED:
+            raise RuntimeError(f"QCloud job {job.job_id()} failed: "
+                               + devices.safe_error(RuntimeError(result.error_message())))
+        if status not in (JobStatus.WAITING, JobStatus.COMPUTING, JobStatus.QUEUING):
+            raise RuntimeError(f"QCloud job {job.job_id()} has unexpected status {status}.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"QCloud job {job.job_id()} still pending; resume the saved job, do not resubmit.")
+        time.sleep(min(poll_interval, remaining))
+
+
+def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
+            job_ids=None, on_submitted=None):
+    service = devices.get_runtime_service()
+    saved_ids = list(job_ids or [None] * len(circuits))
+    if len(saved_ids) != len(circuits):
+        raise ValueError("Saved job IDs must align with the circuit list.")
+    options = QCloudOptions(**EXECUTION_OPTIONS, specified_block=qubits)
+    deadline = time.monotonic() + timeout
+    counts, tasks = [], []
+    # Live QCloud batch responses on PQPUMESH8 exposed only the first circuit's
+    # result. Submit individually so each count vector has its own durable job ID.
+    for index, circuit in enumerate(circuits):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Session polling deadline reached; resume saved circuit jobs.")
+        if saved_ids[index]:
+            job = QCloudJob(saved_ids[index])
+        else:
+            job = service.backend(backend_name).run(circuit.program, shots, options)
+            saved_ids[index] = job.job_id()
+            if on_submitted:
+                on_submitted(index, job.job_id())
+        result = wait_for_result(job, timeout=remaining, poll_interval=poll_interval)
+        counts.extend(normalize_counts(result.get_counts_list(DataBase.Binary), 1, shots))
+        task = {"circuit_index": index, "job_id": job.job_id(), "job_status": "FINISHED"}
+        for field in ("mapping_qprog", "mapping_qubit", "src_qubits", "target_cbits", "measure_qubits"):
+            task[field] = getattr(result, field)()
+        tasks.append(task)
+    metadata = {"provider": "originq", "job_id": saved_ids[0], "job_ids": saved_ids,
+                "tasks": tasks, "job_status": "FINISHED", "submission_mode": "per_circuit",
+                "physical_qubits_requested": qubits,
+                "options": dict(EXECUTION_OPTIONS, specified_block=qubits),
+                "bit_order": "c1c0", "counts_source": "raw_integer_counts"}
+    return counts, metadata
