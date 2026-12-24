@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import devices
 from circuits import generate_session_circuits
-from origin_execution import execute
+from origin_execution import execute, execute_batch
 from seed import new_session_seed
 from storage import store_raw, store_features, store_sign, base_paths, raw_sha256
 from features import feature_vector_from_session
@@ -93,22 +93,26 @@ def _save_checkpoint(path: Path, payload: dict):
 
 def run_session_on_hardware(*, backend: Optional[str] = None, shots: int = 1024,
                             qubits=None, timeout: float = 1800, poll_interval: float = 5,
-                            resume: Optional[str] = None, seed: Optional[str] = None) -> dict:
+                            resume: Optional[str] = None, seed: Optional[str] = None,
+                            submission_mode: str = "batch") -> dict:
     if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(poll_interval) or poll_interval <= 0:
         raise ValueError("timeout and poll_interval must be finite and positive")
     if resume:
         checkpoint_path = Path(resume)
         pending = json.loads(checkpoint_path.read_text(encoding="utf-8"))
         if (pending.get("spec_version") != PROVENANCE_SPEC_VERSION
-                or pending.get("submission_mode") != "per_circuit"
+                or pending.get("submission_mode") not in ("per_circuit", "batch")
                 or not any(pending.get("job_ids", []))):
             raise ValueError("Checkpoint has no submitted OriginQ job. Inspect it before submitting again.")
         backend, shots, qubits = pending["backend"], pending["shots"], pending["qubits"]
         seed, qdna_id = pending["seed"], pending["qdna_id"]
         snapshot = pending["chip_snapshot"]
+        submission_mode = pending["submission_mode"]
         # Restoring a finished job does not require a currently operational backend.
         devices.get_runtime_service()
     else:
+        if submission_mode not in ("batch", "per_circuit"):
+            raise ValueError("submission_mode must be batch or per_circuit")
         if isinstance(shots, bool) or not isinstance(shots, int) or not MIN_SHOTS <= shots <= MAX_SHOTS:
             raise ValueError("shots must be an integer in 256..1024")
         backend = devices.pick_best_device(preferred=backend)
@@ -120,10 +124,14 @@ def run_session_on_hardware(*, backend: Optional[str] = None, shots: int = 1024,
         checkpoint_path = Path("qdna_jobs") / f"{qdna_id}.json"
         pending = {"spec_version": PROVENANCE_SPEC_VERSION, "qdna_id": qdna_id,
                    "backend": backend, "shots": shots, "seed": seed, "qubits": qubits,
-                   "chip_snapshot": snapshot, "job_ids": [None] * 12,
-                   "submission_mode": "per_circuit", "state": "prepared"}
+                   "chip_snapshot": snapshot, "job_ids": [None] * (1 if submission_mode == "batch" else 12),
+                   "submission_mode": submission_mode, "state": "prepared"}
 
     circuits = generate_session_circuits(seed)
+    expected_jobs = 1 if submission_mode == "batch" else len(circuits)
+    if len(pending["job_ids"]) != expected_jobs:
+        raise ValueError("Checkpoint job IDs do not match its submission mode; refusing to submit.")
+    pending["num_circuits"] = len(circuits)
     source_circuits = [c.originir() for c in circuits]
     if resume and pending.get("circuits_originir") != source_circuits:
         raise ValueError("Checkpoint circuits differ from regenerated circuits; use the original code/SDK.")
@@ -133,18 +141,25 @@ def run_session_on_hardware(*, backend: Optional[str] = None, shots: int = 1024,
     def submitted(index, job_id):
         pending["job_ids"][index] = job_id
         pending["state"] = "submitted"
-        logger.info("Circuit %d QCloud job %s; resume with --resume %s", index, job_id, checkpoint_path)
+        logger.info("%s slot %d QCloud job %s; resume with --resume %s", submission_mode, index, job_id, checkpoint_path)
         _save_checkpoint(checkpoint_path, pending)
 
     try:
-        results, execution = execute(backend, circuits, shots, qubits, timeout=timeout,
+        if submission_mode == "batch":
+            results, execution = execute_batch(backend, circuits, shots, qubits, timeout=timeout,
+                                              poll_interval=poll_interval, job_id=pending["job_ids"][0],
+                                              on_submitted=submitted)
+        else:
+            results, execution = execute(backend, circuits, shots, qubits, timeout=timeout,
                                      poll_interval=poll_interval, job_ids=pending["job_ids"],
                                      on_submitted=submitted)
     except Exception as exc:
         pending["last_error"] = devices.safe_error(exc)
         pending["state"] = "interrupted" if any(pending["job_ids"]) else "submission_failed"
         _save_checkpoint(checkpoint_path, pending)
-        recovery = ("Use --resume to query saved jobs and continue unsubmitted circuits."
+        recovery = ("Use --resume to query the saved batch without resubmitting."
+                    if submission_mode == "batch" and any(pending["job_ids"]) else
+                    "Use --resume to query saved jobs and continue unsubmitted circuits."
                     if any(pending["job_ids"]) else
                     "No task ID returned; inspect platform task history before submitting again.")
         raise RuntimeError(f"{devices.safe_error(exc)} Checkpoint: {checkpoint_path}. "
@@ -176,7 +191,9 @@ def main():
     parser.add_argument("--qubits", help="Connected physical pair, e.g. 0,1 (default: QDNA_QUBITS or stable pair)")
     parser.add_argument("--timeout", type=float, default=1800, help="Polling timeout in seconds")
     parser.add_argument("--poll-interval", type=float, default=5)
-    parser.add_argument("--resume", help="Saved qdna_jobs/*.json; query existing jobs and submit only missing circuits")
+    parser.add_argument("--submission-mode", choices=("batch", "per_circuit"), default=None,
+                        help="batch: one native job for all circuits (default); per_circuit: legacy mode")
+    parser.add_argument("--resume", help="Saved qdna_jobs/*.json; query saved batch, or continue legacy per-circuit jobs")
     parser.add_argument("--list", action="store_true", help="List available real devices without submitting")
     parser.add_argument("--diagnose", action="store_true", help="Connection diagnostics without submitting")
     args = parser.parse_args()
@@ -187,12 +204,12 @@ def main():
         elif args.list:
             print(json.dumps({"devices": devices.list_real_devices()}, indent=2))
         else:
-            if args.resume and (args.backend or args.qubits or args.seed):
-                parser.error("--resume uses saved settings; omit --backend, --qubits and --seed")
+            if args.resume and (args.backend or args.qubits or args.seed or args.submission_mode):
+                parser.error("--resume uses saved settings; omit --backend, --qubits, --seed and --submission-mode")
             qubits = [int(q) for q in args.qubits.split(",")] if args.qubits else None
             out = run_session_on_hardware(backend=args.backend, shots=args.shots, qubits=qubits,
                                          timeout=args.timeout, poll_interval=args.poll_interval, resume=args.resume,
-                                         seed=args.seed)
+                                         seed=args.seed, submission_mode=args.submission_mode or "batch")
             raw = out["raw"]
             print(f"JOB_ID={raw['provenance']['execution']['job_id']}")
             print(f"JOB_IDS={json.dumps(raw['provenance']['execution']['job_ids'])}")

@@ -72,8 +72,8 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
     options = QCloudOptions(**EXECUTION_OPTIONS, specified_block=qubits)
     deadline = time.monotonic() + timeout
     counts, tasks = [], []
-    # Live QCloud batch responses on PQPUMESH8 exposed only the first circuit's
-    # result. Submit individually so each count vector has its own durable job ID.
+    # Explicit compatibility mode: each circuit has its own durable job ID.
+    # Never invoke this as an automatic fallback from an incomplete batch.
     for index, circuit in enumerate(circuits):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -98,6 +98,49 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
     metadata = {"provider": "originq", "job_id": saved_ids[0], "job_ids": saved_ids,
                 "tasks": tasks, "job_status": "FINISHED", "submission_mode": "per_circuit",
                 "physical_qubits_requested": qubits,
+                "options": dict(EXECUTION_OPTIONS, specified_block=qubits),
+                "bit_order": "c1c0", "counts_source": "raw_integer_counts"}
+    return counts, metadata
+
+
+def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
+                  job_id=None, on_submitted=None):
+    """One native cloud job for the entire ordered circuit list.
+
+    Never retry a submission or fall back to per-circuit paid jobs. A successful
+    cloud status alone is insufficient: every circuit must have its own counts.
+    """
+    if not circuits:
+        raise ValueError("Cannot submit an empty circuit batch.")
+    if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(poll_interval) or poll_interval <= 0:
+        raise ValueError("timeout and poll_interval must be finite and positive")
+    service = devices.get_runtime_service()
+    if job_id:
+        job = QCloudJob(job_id)
+    else:
+        options = QCloudOptions(**EXECUTION_OPTIONS, specified_block=qubits)
+        job = service.backend(backend_name).run([c.program for c in circuits], shots, options)
+        if on_submitted:
+            on_submitted(0, job.job_id())
+    result = wait_for_result(job, timeout=timeout, poll_interval=poll_interval)
+    returned = result.get_counts_list(DataBase.Binary)
+    if len(returned) != len(circuits):
+        raise RuntimeError(f"Batch job {job.job_id()} returned {len(returned)}/{len(circuits)} count vectors. "
+                           "No results were duplicated and no replacement jobs were submitted. "
+                           "Resume this job to query again or contact the platform about incomplete batch output.")
+    counts = normalize_counts(returned, len(circuits), shots)
+    batch_metadata = {}
+    for field in ("mapping_qprog", "mapping_qubit", "src_qubits", "target_cbits", "measure_qubits"):
+        try:
+            batch_metadata[field] = getattr(result, field)()
+        except (IndexError, KeyError):
+            batch_metadata[field] = None
+            batch_metadata.setdefault("missing_metadata", []).append(field)
+    metadata = {"provider": "originq", "job_id": job.job_id(), "job_ids": [job.job_id()],
+                "job_status": "FINISHED", "submission_mode": "batch", "batch_size": len(circuits),
+                "tasks": [{"circuit_index": i, "result_index": i, "job_id": job.job_id(),
+                           "job_status": "FINISHED"} for i in range(len(circuits))],
+                "batch_metadata": batch_metadata, "physical_qubits_requested": qubits,
                 "options": dict(EXECUTION_OPTIONS, specified_block=qubits),
                 "bit_order": "c1c0", "counts_source": "raw_integer_counts"}
     return counts, metadata

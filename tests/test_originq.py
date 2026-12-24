@@ -217,7 +217,7 @@ class SessionTests(unittest.TestCase):
                         raise TimeoutError("test queue timeout")
                     with patch.object(challenge, "execute", side_effect=interrupted):
                         with self.assertRaisesRegex(RuntimeError, "--resume"):
-                            challenge.run_session_on_hardware(shots=256, seed="fixed")
+                            challenge.run_session_on_hardware(shots=256, seed="fixed", submission_mode="per_circuit")
                     path = next(Path("qdna_jobs").glob("*.json"))
                     saved = json.loads(path.read_text())
                     self.assertEqual(saved["job_ids"], ["already-submitted"] + [None] * 11)
@@ -246,7 +246,7 @@ class SessionTests(unittest.TestCase):
                         return ([{"00": 128, "11": 128}] * 12,
                                 {"job_id": "existing", "provider": "originq"})
                     with patch.object(challenge, "execute", side_effect=fake_execute):
-                        session = challenge.run_session_on_hardware(shots=256)
+                        session = challenge.run_session_on_hardware(shots=256, submission_mode="per_circuit")
                         checkpoint = session["checkpoint"]
                         again = challenge.run_session_on_hardware(resume=checkpoint)
                         self.assertEqual(session["raw"], again["raw"])

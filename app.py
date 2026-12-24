@@ -65,6 +65,7 @@ DISPLAY_LABELS = {
     "chip_snapshot": "芯片标定快照", "experiment": "实验方案", "attestation_scope": "验证范围",
     "job_id": "任务编号", "job_ids": "任务编号列表", "tasks": "线路任务",
     "job_status": "任务状态", "submission_mode": "提交方式", "circuit_index": "线路索引",
+    "batch_size": "批量线路数", "batch_metadata": "批量任务元数据", "result_index": "结果索引",
     "physical_qubits_requested": "请求的物理比特", "options": "执行选项", "bit_order": "位序",
     "counts_source": "计数来源", "mapping_qprog": "映射后的线路", "mapping_qubit": "比特映射",
     "src_qubits": "源比特", "target_cbits": "目标经典比特", "measure_qubits": "测量比特",
@@ -80,7 +81,7 @@ DISPLAY_VALUES = {
     "no_hmac_or_signature": "缺少 HMAC 签名或验证密钥（历史记录可能未启用）", "no_rsa_or_signature": "缺少 RSA 签名",
     "no_public_key": "缺少公钥", "embedded_pem": "内嵌公钥", "env_path": "环境变量指定的公钥",
     "sign_json_path": "签名记录指定的公钥", "files_missing": "缺少会话文件",
-    "FINISHED": "已完成", "per_circuit": "逐线路提交", "raw_integer_counts": "原始整数计数",
+    "FINISHED": "已完成", "per_circuit": "逐线路提交", "batch": "原生批量提交", "raw_integer_counts": "原始整数计数",
     "public_poc_12_circuits": "公开 PoC 的 12 条线路", "originq": "本源量子",
     "originq_qcloud": "本源量子云", "unavailable": "不可用",
     "CHSH correlation witness; not remote hardware certification": "CHSH 相关性见证，不构成远程硬件真实性认证",
@@ -321,14 +322,21 @@ except Exception as e:
 # -------------------- Sidebar: Run --------------------
 st.sidebar.header("真机实验")
 shots = st.sidebar.slider("每条线路的采样次数（shots）", 256, 1024, 1024, 64)
+submission_mode = st.sidebar.selectbox("提交方式", ["batch", "per_circuit"],
+                                      format_func=lambda mode: "批量提交（一次提交全部线路）" if mode == "batch" else "逐线路提交（兼容模式）")
 fixed_seed = st.sidebar.text_input("线路随机种子（可选）", value=os.environ.get("QDNA_SEED", ""))
 options = ["（自动选择）"] + [d["name"] for d in devs]
 pick = st.sidebar.selectbox("选择设备", options)
+if submission_mode == "batch":
+    st.sidebar.caption("一次提交 12 条线路，共用一个任务编号；返回不完整时保留任务并停止。")
+    if pick in ("（自动选择）", "PQPUMESH8"):
+        st.sidebar.warning("PQPUMESH8 最近批量实测仅返回首条结果，尚未通过完整性验证；再次提交仍可能消耗额度。")
 if st.sidebar.button("运行实验"):
     backend = None if pick == "（自动选择）" else pick
     try:
         with st.spinner("正在向本源量子真机提交线路……"):
-            out = run_session_on_hardware(backend=backend, shots=shots, seed=fixed_seed or None)
+            out = run_session_on_hardware(backend=backend, shots=shots, seed=fixed_seed or None,
+                                          submission_mode=submission_mode)
     except Exception as exc:
         st.error(devices.safe_error(exc))
         st.stop()
