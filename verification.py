@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import os
 import json
+import secrets
 from typing import Dict, Optional
 
-from crypto import load_public_key, rsa_verify, hmac_sha256
+from crypto import load_public_key, rsa_verify, hmac_sha256, load_hmac_key
 
 
 def _read_json(path: str) -> Dict:
@@ -60,13 +61,13 @@ def _verify_hmac(signatures: Dict, msg: bytes, hmac_env: str) -> str | bool:
       - False -> HMAC present but does NOT match
       - "no_hmac_or_signature" -> missing env key or signature hex
     """
-    hkey_env = os.environ.get(hmac_env)
+    hkey = load_hmac_key(hmac_env)
     sig_hex = signatures.get("hmac_sha256")
-    if not hkey_env or not sig_hex:
+    if not hkey or not sig_hex:
         return "no_hmac_or_signature"
     try:
-        calc = hmac_sha256(hkey_env.encode(), msg).hex()
-        return bool(calc == sig_hex)
+        calc = hmac_sha256(hkey, msg).hex()
+        return secrets.compare_digest(calc, sig_hex)
     except Exception:
         return False
 

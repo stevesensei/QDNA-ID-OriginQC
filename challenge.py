@@ -23,7 +23,7 @@ from seed import new_session_seed
 from storage import store_raw, store_features, store_sign, base_paths, raw_sha256
 from features import feature_vector_from_session
 from crypto import (hmac_sha256, rsa_sign, public_key_fingerprint_sha256,
-                    load_or_create_rsa_from_env)
+                    load_or_create_rsa_from_env, load_hmac_key)
 
 logger = logging.getLogger("challenge")
 MIN_SHOTS, MAX_SHOTS = 256, 1024
@@ -57,13 +57,14 @@ def _sign_payload(qdna_id: str, features: dict, raw_hash: str) -> dict:
     # Bind the raw counts, backend, source circuits and cloud job provenance as well as features.
     msg = json.dumps({"qdna_id": qdna_id, "features": features,
                       "raw_sha256": raw_hash}, sort_keys=True).encode()
-    hkey = os.environ.get("QDNA_HMAC_KEY")
-    hmac_hex = hmac_sha256(hkey.encode(), msg).hex() if hkey else None
+    hkey = load_hmac_key()
+    hmac_hex = hmac_sha256(hkey, msg).hex() if hkey else None
     priv, pub, meta = load_or_create_rsa_from_env()
     return {"raw_sha256": raw_hash, "hmac_sha256": hmac_hex,
             "rsa_sha256_hex": rsa_sign(priv, msg).hex(),
             "algorithms": {"hmac": "HMAC-SHA256" if hkey else None, "rsa": "RSA-PSS-SHA256"},
-            "key_ids": {"hmac": os.environ.get("QDNA_HMAC_KEY_ID"),
+            "key_ids": {"hmac": (os.environ.get("QDNA_HMAC_KEY_ID")
+                                  or "hmac-" + hashlib.sha256(hkey).hexdigest()[:16]) if hkey else None,
                         "rsa": os.environ.get("QDNA_RSA_KEY_ID")},
             "key_paths": {"private": meta.get("priv_path"), "public": meta.get("pub_path")},
             "pubkey_fingerprint_sha256": public_key_fingerprint_sha256(pub),

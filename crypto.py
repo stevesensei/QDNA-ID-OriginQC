@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import hashlib
+from pathlib import Path
 from typing import Tuple, Optional, Dict
 
 from cryptography.hazmat.primitives import hashes, serialization, hmac
@@ -25,6 +26,33 @@ from cryptography.hazmat.backends import default_backend
 # =========================
 # HMAC (symmetric)
 # =========================
+
+DEFAULT_HMAC_KEY_FILE = Path(__file__).resolve().parent / "qdna_keys" / "hmac.key"
+
+
+def load_hmac_key(env_name: str = "QDNA_HMAC_KEY") -> bytes | None:
+    """Load an existing UTF-8 key; verification never provisions or rotates keys.
+
+    Precedence: named environment value, QDNA_HMAC_KEY_FILE, project-local file.
+    Custom verification environment names retain their environment-only behavior.
+    A configured but unreadable/empty file is an error, not an unsigned fallback.
+    """
+    value = os.environ.get(env_name)
+    if value:
+        return value.encode("utf-8")
+    if env_name != "QDNA_HMAC_KEY":
+        return None
+    configured_path = os.environ.get("QDNA_HMAC_KEY_FILE")
+    path = Path(configured_path) if configured_path else DEFAULT_HMAC_KEY_FILE
+    if not configured_path and not path.exists():
+        return None
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise RuntimeError("Cannot read HMAC key file; check its path and permissions.") from None
+    if not value:
+        raise RuntimeError("HMAC key file is empty.")
+    return value.encode("utf-8")
 
 def hmac_sha256(key: bytes, message: bytes) -> bytes:
     h = hmac.HMAC(key, hashes.SHA256(), backend=default_backend())

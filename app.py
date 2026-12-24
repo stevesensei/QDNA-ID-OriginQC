@@ -24,6 +24,7 @@ import numpy as np
 import devices
 from challenge import run_session_on_hardware
 from verification import verify as verify_triple
+from crypto import load_hmac_key
 
 # -------------------- Constants --------------------
 ROOT = "qdna_sessions"
@@ -41,6 +42,87 @@ DEFAULT_METRICS = ["chsh_S", "avg_entropy", "drift_sum"]
 
 FINGERPRINT_AGG = "median"  # "median" or "mean"
 MIN_SESSIONS_FOR_FINGERPRINT = 3
+
+DISPLAY_LABELS = {
+    "chsh_S": "CHSH S 值", "avg_entropy": "平均熵", "std_entropy": "熵的标准差",
+    "avg_variance": "平均概率方差", "avg_imbalance": "平均不平衡度", "drift_sum": "漂移指标",
+    "timestamp": "时间（UTC）", "qdna_id": "会话编号", "backend": "设备",
+    "sessions": "会话数", "metric": "指标", "fingerprint_ready": "指纹样本是否充足",
+    "cosine_sim": "余弦相似度", "euclidean": "欧氏距离", "ok": "验证结果",
+    "hmac": "HMAC 验证", "rsa": "RSA 验证", "provenance": "来源信息",
+    "checks": "检查项", "details": "详细信息", "reason": "原因", "paths": "文件路径",
+    "hmac_match": "HMAC 是否匹配", "rsa_valid": "RSA 签名是否有效",
+    "provenance_present": "是否包含来源信息", "raw_hash_match": "原始数据哈希是否匹配",
+    "identities_match": "会话与设备信息是否一致", "features_recomputed": "特征重算是否一致",
+    "rsa_required": "必需的 RSA 验证是否通过", "used_public_key_source": "验证公钥来源",
+    "sign_file": "签名文件", "project_name": "项目名称", "token_provided": "是否已配置密钥",
+    "channel_used": "连接通道", "service_ok": "服务是否连接成功", "service_error": "连接错误",
+    "devices_count_real": "真机数量", "device_names_real": "真机名称",
+    "project_title": "项目名称", "developer": "原作者", "project_namespace": "项目命名空间",
+    "connection": "认证环境变量", "channel": "连接通道", "provider": "平台",
+    "spec_version": "记录格式版本", "created_at_utc": "创建时间（UTC）",
+    "provenance_id": "来源记录编号", "runtime": "运行环境版本", "execution": "执行信息",
+    "chip_snapshot": "芯片标定快照", "experiment": "实验方案", "attestation_scope": "验证范围",
+    "job_id": "任务编号", "job_ids": "任务编号列表", "tasks": "线路任务",
+    "job_status": "任务状态", "submission_mode": "提交方式", "circuit_index": "线路索引",
+    "physical_qubits_requested": "请求的物理比特", "options": "执行选项", "bit_order": "位序",
+    "counts_source": "计数来源", "mapping_qprog": "映射后的线路", "mapping_qubit": "比特映射",
+    "src_qubits": "源比特", "target_cbits": "目标经典比特", "measure_qubits": "测量比特",
+    "missing_metadata": "未返回的元数据", "chip_id": "芯片编号", "num_qubits": "比特数",
+    "available_qubits": "可用比特", "topology": "连接拓扑", "basic_gates": "原生门集",
+    "single_qubit_calibration": "单比特标定", "two_qubit_calibration": "双比特标定",
+    "qubit": "比特", "qubits": "比特对", "gate_fidelity": "门保真度",
+    "readout_fidelity": "读出保真度", "fidelity": "保真度", "t1": "T1", "t2": "T2",
+    "specified_block": "指定物理比特块", "amend_flag": "误差缓解模式", "mapping": "映射",
+    "optimization": "优化", "use_cz_pattern": "串扰抑制", "is_prob_counts": "概率输出",
+}
+DISPLAY_VALUES = {
+    "no_hmac_or_signature": "缺少 HMAC 签名或验证密钥（历史记录可能未启用）", "no_rsa_or_signature": "缺少 RSA 签名",
+    "no_public_key": "缺少公钥", "embedded_pem": "内嵌公钥", "env_path": "环境变量指定的公钥",
+    "sign_json_path": "签名记录指定的公钥", "files_missing": "缺少会话文件",
+    "FINISHED": "已完成", "per_circuit": "逐线路提交", "raw_integer_counts": "原始整数计数",
+    "public_poc_12_circuits": "公开 PoC 的 12 条线路", "originq": "本源量子",
+    "originq_qcloud": "本源量子云", "unavailable": "不可用",
+    "CHSH correlation witness; not remote hardware certification": "CHSH 相关性见证，不构成远程硬件真实性认证",
+}
+
+
+def _label(key):
+    if key in DISPLAY_LABELS:
+        return DISPLAY_LABELS[key]
+    if isinstance(key, str) and key.startswith("fp_"):
+        return _label(key[3:]) + "（指纹）"
+    if isinstance(key, str) and key.endswith("_fp"):
+        return key[:-3] + " 指纹"
+    return key
+
+
+def _display_frame(frame):
+    shown = frame.copy()
+    for column in shown.columns:
+        if column in ("ok", "hmac", "rsa", "provenance", "fingerprint_ready"):
+            shown[column] = [
+                ("充足" if value else "不足") if column == "fingerprint_ready"
+                else "通过" if value is True else "未通过" if value is False
+                else DISPLAY_VALUES.get(value, value)
+                for value in shown[column].tolist()
+            ]
+    shown.columns = [_label(column) for column in shown.columns]
+    if shown.index.name:
+        shown.index.name = _label(shown.index.name)
+    return shown
+
+
+def _display_json(value):
+    if isinstance(value, dict):
+        return {_label(key): _display_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_display_json(item) for item in value]
+    if isinstance(value, str):
+        return DISPLAY_VALUES.get(value, value)
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    return value
 
 # -------------------- Helpers --------------------
 def _backend_dirs() -> List[str]:
@@ -166,134 +248,139 @@ def _identify_session_device(target_vec: np.ndarray, device_fps: Dict[str, np.nd
     return df[["backend", "cosine_sim", "euclidean"]]
 
 # -------------------- UI --------------------
-st.set_page_config(page_title="QDNA Dashboard", layout="wide")
+st.set_page_config(page_title="QDNA-ID 量子设备认证仪表盘", layout="wide")
 
-st.title("QDNA-ID: Quantum Device Native Authentication")
+st.title("QDNA-ID：量子设备原生认证")
 st.markdown(
-    "**Developed by:** Osamah N. Neamah &nbsp;&nbsp;|&nbsp;&nbsp; "
-    "**Institution:** Department of Mechatronic Engineering, Graduate Institute, Karabuk University, Karabuk, Turkey",
+    "**原作者：** Osamah N. Neamah &nbsp;&nbsp;|&nbsp;&nbsp; "
+    "**所属机构：** 土耳其卡拉比克大学研究生院机电工程系",
 )
 st.markdown(
-    "A quantum provenance dashboard that links physical device behavior to "
-    "cryptographically verifiable, signed fingerprints. "
-    "**A complete trust chain that connects physical quantum behavior to digitally verifiable**."
+    "量子溯源仪表盘：将设备的物理行为与"
+    "可通过密码学验证的签名指纹关联起来。"
+    "**连接物理量子行为与数字验证的完整信任链。**"
 )
 
-with st.expander("About QDNA-ID (Concept & Contact)", expanded=True):
+with st.expander("关于 QDNA-ID（理念与联系方式）", expanded=True):
     st.markdown(
         """
-**QDNA-ID** introduces a *quantum provenance* pipeline that couples physical quantum behavior with
-digitally verifiable records. The system builds a measurable, cryptographically sealed fingerprint
-for every device run.
+**QDNA-ID** 将量子设备的物理行为与可数字验证的记录相结合，
+为每次设备运行生成可测量、带密码学签名的指纹。
 
-**Uniqueness:** it integrates quantum verification (CHSH) → feature extraction → digital signing & timestamping
-→ independent verification/classification in one cohesive workflow.
+**主要特点：** 将量子相关性验证（CHSH）→ 特征提取 → 数字签名与时间戳
+→ 独立验证与分类整合到同一工作流。
 
-**Who benefits:** academia & research, quantum security/crypto, cloud quantum providers, Web3 provenance,
-and scientific reproducibility initiatives.
+**适用领域：** 学术研究、量子安全与密码学、量子云服务、Web3 溯源和科学可重复性研究。
 
-**Project status:** 🚧 *Proof-of-Concept (PoC).* Continuous updates planned (models, verification API, cloud integrations).
+**项目状态：** 🚧 *概念验证（PoC）*。后续计划包括模型、验证 API 和云平台集成。
 
-**Contact:**  
-- Author: *Osamah N. Neamah*  
-- Institution: *Karabuk University — Quantum Provenance Initiative*  
-- Email: [osamannehme@gmail.com](mailto:osamannehme@gmail.com)  
-- LinkedIn: [linkedin.com/in/osamah-n-neamah-b2774118b](https://www.linkedin.com/in/osamah-n-neamah-b2774118b)  
-- Website: qdnaid.org *(coming soon)*
+**联系方式：**
+- 原作者：*Osamah N. Neamah*
+- 所属机构：*卡拉比克大学量子溯源研究团队*
+- 电子邮箱：[osamannehme@gmail.com](mailto:osamannehme@gmail.com)
+- LinkedIn：[linkedin.com/in/osamah-n-neamah-b2774118b](https://www.linkedin.com/in/osamah-n-neamah-b2774118b)
+- 网站：qdnaid.org（筹备中）
 
-**© 2025 QDNA-ID — Academic PoC license. Unauthorized commercial use prohibited.**
+**© 2025 QDNA-ID — 学术概念验证许可。未经授权不得用于商业用途。**
         """
     )
 
 # -------------------- Sidebar: Connection (token-only) --------------------
-st.sidebar.header("Connection")
+st.sidebar.header("连接设置")
+
+try:
+    hmac_ready = bool(load_hmac_key())
+    st.sidebar.caption("HMAC-SHA256：已配置，新实验自动签名。" if hmac_ready
+                       else "HMAC-SHA256：未配置。")
+except RuntimeError as exc:
+    st.sidebar.error(f"HMAC 配置错误：{exc}")
 token_present = bool(devices.api_key())
 if not token_present:
-    st.sidebar.error("QC_API is not set. Set your OriginQ API key and reload the app.")
-if st.sidebar.button("Diagnose connection"):
+    st.sidebar.error("未配置 QC_API。请设置本源量子 API 密钥后刷新页面。")
+if st.sidebar.button("诊断连接"):
     try:
         info = devices.diagnose_connection()
-        st.sidebar.success("Diagnostics collected")
-        st.sidebar.json(info)
+        st.sidebar.success("诊断信息已获取")
+        st.sidebar.json(_display_json(info))
     except Exception as e:
-        st.sidebar.error(f"Diagnose failed: {e}")
+        st.sidebar.error(f"连接诊断失败： {e}")
 
 # -------------------- Sidebar: Devices --------------------
-st.sidebar.header("Available OriginQ Devices")
+st.sidebar.header("可用的本源量子设备")
 try:
     devs = devices.list_real_devices()
     if not devs:
-        st.sidebar.error("No real OriginQ devices visible. Check QC_API (see Connection above).")
+        st.sidebar.error("未发现可用真机，请检查 QC_API（参见上方连接设置）。")
     else:
         for d in devs:
-            st.sidebar.write(f"- **{d['name']}** · qubits: {d['num_qubits']}")
+            st.sidebar.write(f"- **{d['name']}** · 比特数： {d['num_qubits']}")
 except Exception as e:
     st.sidebar.error(devices.safe_error(e))
     devs = []
 
 # -------------------- Sidebar: Run --------------------
-st.sidebar.header("Run on Hardware")
-shots = st.sidebar.slider("Shots", 256, 1024, 1024, 64)
-fixed_seed = st.sidebar.text_input("Circuit seed (optional)", value=os.environ.get("QDNA_SEED", ""))
-options = ["(auto-pick)"] + [d["name"] for d in devs]
-pick = st.sidebar.selectbox("Select backend", options)
-if st.sidebar.button("Run session"):
-    backend = None if pick == "(auto-pick)" else pick
+st.sidebar.header("真机实验")
+shots = st.sidebar.slider("每条线路的采样次数（shots）", 256, 1024, 1024, 64)
+fixed_seed = st.sidebar.text_input("线路随机种子（可选）", value=os.environ.get("QDNA_SEED", ""))
+options = ["（自动选择）"] + [d["name"] for d in devs]
+pick = st.sidebar.selectbox("选择设备", options)
+if st.sidebar.button("运行实验"):
+    backend = None if pick == "（自动选择）" else pick
     try:
-        with st.spinner("Submitting circuits to OriginQ hardware..."):
+        with st.spinner("正在向本源量子真机提交线路……"):
             out = run_session_on_hardware(backend=backend, shots=shots, seed=fixed_seed or None)
     except Exception as exc:
         st.error(devices.safe_error(exc))
         st.stop()
-    st.success(f"Run complete on {out['selected_backend']}")
+    st.success(f"实验已完成，设备： {out['selected_backend']}")
     col1, col2, col3 = st.columns(3)
     with col1:
-        st.metric("Backend", out["selected_backend"])
+        st.metric("设备", out["selected_backend"])
     with col2:
-        st.metric("Shots", out["raw"]["shots"])
+        st.metric("每条线路的采样次数（shots）", out["raw"]["shots"])
     with col3:
-        st.metric("CHSH S", f"{out['features'].get('chsh_S', '—')}")
-    st.caption("Session stored under qdna_sessions/<backend>/QDNAID..._{raw|features|sign}.json")
-    st.caption(f"OriginQ job: {out['raw']['provenance']['execution']['job_id']}")
+        st.metric("CHSH S 值", f"{out['features'].get('chsh_S', '—')}")
+    st.caption("实验数据已保存至 qdna_sessions/<设备>/QDNAID..._{raw|features|sign}.json")
+    st.caption(f"本源量子任务编号： {out['raw']['provenance']['execution']['job_id']}")
 
 st.markdown("---")
 
 # Tabs
 tab_overview, tab_analytics, tab_compare, tab_fingerprint, tab_verify = st.tabs(
-    ["Overview", "Analytics (time-series)", "Compare devices", "Fingerprint & Identify", "Verification"]
+    ["总览", "时序分析", "设备比较", "指纹与识别", "完整性验证"]
 )
 
 # -------------------- Overview --------------------
 with tab_overview:
-    st.subheader("Backends & Sessions")
+    st.subheader("设备与实验会话")
     backends = _backend_dirs()
     if not backends:
-        st.info("No stored sessions yet. Run a session to populate analytics.")
+        st.info("暂无已保存的实验会话。运行实验后可查看分析结果。")
     else:
         summary = []
         for b in backends:
             base = os.path.join(ROOT, b)
             n = len([f for f in os.listdir(base) if f.endswith("_raw.json")])
             summary.append({"backend": b, "sessions": n})
-        st.table(pd.DataFrame(summary).sort_values("sessions", ascending=False).reset_index(drop=True))
+        st.table(_display_frame(pd.DataFrame(summary).sort_values("sessions", ascending=False).reset_index(drop=True)))
 
 # -------------------- Analytics (time-series) --------------------
 with tab_analytics:
-    st.subheader("Time-series Analytics by Backend")
+    st.subheader("设备指标时序分析")
     backends = _backend_dirs()
     if not backends:
-        st.info("No data to analyze yet.")
+        st.info("暂无可分析的数据。")
     else:
-        b = st.selectbox("Pick backend for analytics", backends, index=0, key="analytics_backend")
+        b = st.selectbox("选择待分析设备", backends, index=0, key="analytics_backend")
         df = _load_features_df(b)
         if df.empty:
-            st.warning(f"No features found for backend '{b}'.")
+            st.warning(f"设备“{b}”暂无特征数据。")
         else:
             df["timestamp"] = pd.to_datetime(df["timestamp"])
 
             c1, c2, c3 = st.columns([2, 2, 1])
             with c1:
-                metrics = st.multiselect("Metrics", FEATURE_KEYS_ORDERED, default=DEFAULT_METRICS)
+                metrics = st.multiselect("分析指标", FEATURE_KEYS_ORDERED, default=DEFAULT_METRICS, format_func=_label)
 
             min_ts_pd = df["timestamp"].min()
             max_ts_pd = df["timestamp"].max()
@@ -312,20 +399,20 @@ with tab_analytics:
 
             with c2:
                 start, end = st.slider(
-                    "Time window",
+                    "时间范围（UTC）",
                     min_value=slider_min,
                     max_value=slider_max,
                     value=(default_start, default_end),
                     format="YYYY-MM-DD HH:mm",
                 )
             with c3:
-                show_points = st.checkbox("Show latest point values", value=True)
+                show_points = st.checkbox("显示最近会话的指标值", value=True)
 
             mask = (df["timestamp"] >= pd.to_datetime(start)) & (df["timestamp"] <= pd.to_datetime(end))
             view = df.loc[mask].copy()
 
             if view.empty:
-                st.info("No sessions in the selected time window.")
+                st.info("所选时间范围内没有实验会话。")
             else:
                 view = view.set_index("timestamp")
                 if "chsh_S" in view.columns:
@@ -333,45 +420,45 @@ with tab_analytics:
                     if not last_S.empty:
                         s_val = last_S.iloc[0]
                         color = "🟢" if abs(s_val) > 2.0 else "🟠" if abs(s_val) >= 1.8 else "🔴"
-                        st.markdown(f"**Latest CHSH S:** {color} `{s_val:.3f}`  (point estimate: |S| > 2)")
+                        st.markdown(f"**最新 CHSH S 值：** {color} `{s_val:.3f}`  （点估计判据：|S| > 2）")
 
                 for m in metrics:
                     if m in view.columns:
-                        st.markdown(f"**{m}**")
-                        st.line_chart(view[[m]])
+                        st.markdown(f"**{_label(m)}**")
+                        st.line_chart(_display_frame(view[[m]]))
                 if show_points:
-                    st.markdown("**Latest values (most recent sessions)**")
+                    st.markdown("**最近会话的指标值**")
                     latest = df.sort_values("timestamp", ascending=False).head(10)
-                    st.dataframe(latest[["timestamp", "qdna_id"] + metrics].reset_index(drop=True))
+                    st.dataframe(_display_frame(latest[["timestamp", "qdna_id"] + metrics].reset_index(drop=True)))
 
 # -------------------- Compare devices --------------------
 with tab_compare:
-    st.subheader("Cross-device Comparison")
+    st.subheader("跨设备比较")
     all_data = _load_all_features()
     all_backends = list(all_data.keys())
     if len(all_backends) < 2:
-        st.info("Need at least two backends with data to compare.")
+        st.info("至少需要两台设备的实验数据才能进行比较。")
     else:
         c1, c2 = st.columns(2)
         with c1:
-            b1 = st.selectbox("Device A", all_backends, index=0, key="cmp_a")
+            b1 = st.selectbox("设备 A", all_backends, index=0, key="cmp_a")
             df1 = all_data[b1].copy()
             df1["timestamp"] = pd.to_datetime(df1["timestamp"])
         with c2:
-            b2 = st.selectbox("Device B", all_backends, index=1, key="cmp_b")
+            b2 = st.selectbox("设备 B", all_backends, index=1, key="cmp_b")
             df2 = all_data[b2].copy()
             df2["timestamp"] = pd.to_datetime(df2["timestamp"])
 
-        metrics = st.multiselect("Metrics to compare", FEATURE_KEYS_ORDERED, default=DEFAULT_METRICS, key="cmp_metrics")
+        metrics = st.multiselect("选择比较指标", FEATURE_KEYS_ORDERED, default=DEFAULT_METRICS, format_func=_label, key="cmp_metrics")
 
-        N = st.slider("How many recent sessions to preview", 5, 50, 10, key="cmp_n")
+        N = st.slider("显示最近多少次会话", 5, 50, 10, key="cmp_n")
         colA, colB = st.columns(2)
         with colA:
-            st.markdown(f"**{b1} — Recent {N}**")
-            st.dataframe(df1.sort_values("timestamp", ascending=False).head(N)[["timestamp","qdna_id"] + metrics])
+            st.markdown(f"**{b1} ——最近 {N} 次会话**")
+            st.dataframe(_display_frame(df1.sort_values("timestamp", ascending=False).head(N)[["timestamp","qdna_id"] + metrics]))
         with colB:
-            st.markdown(f"**{b2} — Recent {N}**")
-            st.dataframe(df2.sort_values("timestamp", ascending=False).head(N)[["timestamp","qdna_id"] + metrics])
+            st.markdown(f"**{b2} ——最近 {N} 次会话**")
+            st.dataframe(_display_frame(df2.sort_values("timestamp", ascending=False).head(N)[["timestamp","qdna_id"] + metrics]))
 
         fp1, map1 = _robust_fingerprint(df1, FEATURE_KEYS_ORDERED, agg=FINGERPRINT_AGG)
         fp2, map2 = _robust_fingerprint(df2, FEATURE_KEYS_ORDERED, agg=FINGERPRINT_AGG)
@@ -379,24 +466,24 @@ with tab_compare:
         sim_cos = _cosine_similarity(fp1, fp2)
         dist_eu = _euclidean_distance(fp1, fp2)
 
-        st.markdown("**Device fingerprints (robust aggregation)**")
+        st.markdown("**设备指纹（稳健聚合）**")
         fp_df = pd.DataFrame({
-            "metric": FEATURE_KEYS_ORDERED,
+            "metric": [_label(k) for k in FEATURE_KEYS_ORDERED],
             f"{b1}_fp": [map1[k] for k in FEATURE_KEYS_ORDERED],
             f"{b2}_fp": [map2[k] for k in FEATURE_KEYS_ORDERED],
         })
-        st.dataframe(fp_df)
+        st.dataframe(_display_frame(fp_df))
 
-        st.metric("Cosine similarity (A vs B)", "—" if np.isnan(sim_cos) else f"{sim_cos:.4f}")
-        st.metric("Euclidean distance (A vs B)", "—" if np.isnan(dist_eu) else f"{dist_eu:.4f}")
+        st.metric("余弦相似度（A 与 B）", "—" if np.isnan(sim_cos) else f"{sim_cos:.4f}")
+        st.metric("欧氏距离（A 与 B）", "—" if np.isnan(dist_eu) else f"{dist_eu:.4f}")
 
 # -------------------- Fingerprint & Identify --------------------
 with tab_fingerprint:
-    st.subheader("Device Fingerprinting & Session Identification")
+    st.subheader("设备指纹与会话识别")
 
     all_data = _load_all_features()
     if not all_data:
-        st.info("No data yet to build device fingerprints.")
+        st.info("暂无可用于生成设备指纹的数据。")
     else:
         fps: Dict[str, np.ndarray] = {}
         stats_rows = []
@@ -411,18 +498,18 @@ with tab_fingerprint:
                 "fingerprint_ready": have_enough,
                 **{f"fp_{k}": fp_map[k] for k in FEATURE_KEYS_ORDERED}
             })
-        st.markdown("**Device fingerprints (computed over historical sessions)**")
-        st.dataframe(pd.DataFrame(stats_rows).sort_values(["fingerprint_ready","sessions","backend"], ascending=[False, False, True]))
+        st.markdown("**设备指纹（基于历史会话计算）**")
+        st.dataframe(_display_frame(pd.DataFrame(stats_rows).sort_values(["fingerprint_ready","sessions","backend"], ascending=[False, False, True])))
 
         st.markdown("---")
-        st.subheader("Identify which device a session most likely belongs to")
+        st.subheader("识别实验会话最可能来自的设备")
 
         b_choices = list(all_data.keys())
-        b_pick = st.selectbox("Pick backend folder of the target session", b_choices, index=0, key="id_backend")
+        b_pick = st.selectbox("选择目标会话所在的设备", b_choices, index=0, key="id_backend")
         base = os.path.join(ROOT, b_pick)
         feat_files = sorted([f for f in os.listdir(base) if f.endswith("_features.json")])
         ids = [f.replace("_features.json", "") for f in feat_files]
-        q_pick = st.selectbox("Pick QDNAID (target session)", ids, index=0 if ids else None, key="id_qdna")
+        q_pick = st.selectbox("选择目标会话编号（QDNAID）", ids, index=0 if ids else None, placeholder="请选择会话", key="id_qdna")
 
         if ids and q_pick:
             try:
@@ -431,37 +518,37 @@ with tab_fingerprint:
                 feats_map = (obj or {}).get("features", {})
                 target_vec = np.array([feats_map.get(k, np.nan) for k in FEATURE_KEYS_ORDERED], dtype=float)
                 id_df = _identify_session_device(target_vec, fps)
-                st.dataframe(id_df)
+                st.dataframe(_display_frame(id_df))
                 if not id_df.empty and not id_df["cosine_sim"].isna().all():
                     best = id_df.sort_values(["cosine_sim", "euclidean"], ascending=[False, True]).iloc[0]
-                    st.success(f"Most similar device likely: **{best['backend']}** "
-                               f"(cos={best['cosine_sim']:.4f}, euclidean={best['euclidean']:.4f})")
+                    st.success(f"最相似的候选设备： **{best['backend']}** "
+                               f"（余弦相似度={best['cosine_sim']:.4f}，欧氏距离={best['euclidean']:.4f}）")
                 else:
-                    st.warning("Insufficient fingerprints or comparable features to decide.")
+                    st.warning("指纹或可比较的特征不足，暂时无法判断。")
             except Exception as e:
-                st.error(f"Unable to load features for {q_pick}: {e}")
+                st.error(f"无法加载会话 {q_pick} 的特征： {e}")
 
 # -------------------- Verification --------------------
 with tab_verify:
-    st.subheader("Verification")
+    st.subheader("完整性验证")
     backends = _backend_dirs()
     if not backends:
-        st.info("No stored sessions to verify.")
+        st.info("暂无可验证的已保存会话。")
     else:
-        b = st.selectbox("Pick backend to verify", backends, index=0, key="verify_backend")
+        b = st.selectbox("选择待验证设备", backends, index=0, key="verify_backend")
         base = os.path.join(ROOT, b)
         raw_files = sorted([f for f in os.listdir(base) if f.endswith("_raw.json")])
         ids = [f.replace("_raw.json", "") for f in raw_files]
         c1, c2 = st.columns([2, 1])
         with c1:
-            q = st.selectbox("Select QDNAID to verify (single)", [""] + ids)
+            q = st.selectbox("选择待验证的会话编号（单次验证）", [""] + ids)
         with c2:
-            if st.button("Verify ALL sessions in backend"):
-                with st.spinner("Verifying all sessions..."):
+            if st.button("验证该设备的全部会话"):
+                with st.spinner("正在验证全部会话……"):
                     dfv = _verify_all(b)
-                st.success("Verification complete")
-                st.dataframe(dfv[["qdna_id", "ok", "hmac", "rsa", "provenance"]])
+                st.success("验证完成")
+                st.dataframe(_display_frame(dfv[["qdna_id", "ok", "hmac", "rsa", "provenance"]]))
         if q:
-            with st.spinner(f"Verifying {q} ..."):
+            with st.spinner(f"正在验证会话 {q}……"):
                 res = _verify_one(b, q)
-            st.json(res)
+            st.json(_display_json(res))
