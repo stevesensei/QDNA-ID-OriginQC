@@ -9,4 +9,6 @@ __pycache__/
 qdna_keys/
 qdna_sessions/
 qdna_jobs/
+qdna_data/
+dist/qdna-rocky*.tar.gz
 seeds_store.json

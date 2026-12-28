@@ -22,6 +22,9 @@ CHSH 使用 `S = E00 + E01 + E10 - E11`，理想值为 `2√2`。
 
 ## 安装与密钥
 
+Rocky Linux x86_64 服务器可直接使用 [Docker 部署说明](docs/docker-rocky.md)。
+首次安装前请决定是否迁移原有签名密钥和实验数据。
+
 推荐 Python 3.11。Windows PowerShell：
 
 ```powershell

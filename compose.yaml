@@ -1,0 +1,26 @@
+services:
+  dashboard:
+    image: qdna-id:local
+    build:
+      context: .
+      target: dashboard
+    platform: linux/amd64
+    restart: unless-stopped
+    init: true
+    user: "${QDNA_UID:-10001}:${QDNA_GID:-10001}"
+    environment:
+      QC_API: "${QC_API:?Set QC_API in .env or the shell}"
+      QDNA_SEED: "${QDNA_SEED:-}"
+    ports:
+      - "127.0.0.1:${QDNA_PORT:-8501}:8501"
+    volumes:
+      - type: bind
+        source: ${QDNA_DATA_DIR:-./qdna_data}
+        target: /data
+        bind:
+          create_host_path: false
+          selinux: Z
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
