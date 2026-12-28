@@ -94,7 +94,7 @@ def _save_checkpoint(path: Path, payload: dict):
 def run_session_on_hardware(*, backend: Optional[str] = None, shots: int = 1024,
                             qubits=None, timeout: float = 1800, poll_interval: float = 5,
                             resume: Optional[str] = None, seed: Optional[str] = None,
-                            submission_mode: str = "batch") -> dict:
+                            submission_mode: str = "batch", stop_event=None) -> dict:
     if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(poll_interval) or poll_interval <= 0:
         raise ValueError("timeout and poll_interval must be finite and positive")
     if resume:
@@ -148,11 +148,11 @@ def run_session_on_hardware(*, backend: Optional[str] = None, shots: int = 1024,
         if submission_mode == "batch":
             results, execution = execute_batch(backend, circuits, shots, qubits, timeout=timeout,
                                               poll_interval=poll_interval, job_id=pending["job_ids"][0],
-                                              on_submitted=submitted)
+                                              on_submitted=submitted, stop_event=stop_event)
         else:
             results, execution = execute(backend, circuits, shots, qubits, timeout=timeout,
                                      poll_interval=poll_interval, job_ids=pending["job_ids"],
-                                     on_submitted=submitted)
+                                     on_submitted=submitted, stop_event=stop_event)
     except Exception as exc:
         pending["last_error"] = devices.safe_error(exc)
         pending["state"] = "interrupted" if any(pending["job_ids"]) else "submission_failed"

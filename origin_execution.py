@@ -63,8 +63,14 @@ def wait_for_result(job, *, timeout: float, poll_interval: float):
         time.sleep(min(poll_interval, remaining))
 
 
+def _submit(backend, programs, shots, options, stop_event):
+    if stop_event is not None and stop_event.is_set():
+        raise InterruptedError("定时采集已停止，未提交后续任务。")
+    return backend.run(programs, shots, options)
+
+
 def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
-            job_ids=None, on_submitted=None):
+            job_ids=None, on_submitted=None, stop_event=None):
     service = devices.get_runtime_service()
     saved_ids = list(job_ids or [None] * len(circuits))
     if len(saved_ids) != len(circuits):
@@ -81,7 +87,7 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
         if saved_ids[index]:
             job = QCloudJob(saved_ids[index])
         else:
-            job = service.backend(backend_name).run(circuit.program, shots, options)
+            job = _submit(service.backend(backend_name), circuit.program, shots, options, stop_event)
             saved_ids[index] = job.job_id()
             if on_submitted:
                 on_submitted(index, job.job_id())
@@ -104,7 +110,7 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
 
 
 def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
-                  job_id=None, on_submitted=None):
+                  job_id=None, on_submitted=None, stop_event=None):
     """One native cloud job for the entire ordered circuit list.
 
     Never retry a submission or fall back to per-circuit paid jobs. A successful
@@ -119,7 +125,7 @@ def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_i
         job = QCloudJob(job_id)
     else:
         options = QCloudOptions(**EXECUTION_OPTIONS, specified_block=qubits)
-        job = service.backend(backend_name).run([c.program for c in circuits], shots, options)
+        job = _submit(service.backend(backend_name), [c.program for c in circuits], shots, options, stop_event)
         if on_submitted:
             on_submitted(0, job.job_id())
     result = wait_for_result(job, timeout=timeout, poll_interval=poll_interval)

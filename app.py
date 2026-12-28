@@ -22,6 +22,7 @@ import pandas as pd
 import numpy as np
 
 import devices
+from config import Schedule, collector
 from challenge import run_session_on_hardware
 from verification import verify as verify_triple
 from crypto import load_hmac_key
@@ -248,6 +249,75 @@ def _identify_session_device(target_vec: np.ndarray, device_fps: Dict[str, np.nd
     df = df.sort_values(["cos_rank", "euc_rank", "backend"]).reset_index(drop=True)
     return df[["backend", "cosine_sim", "euclidean"]]
 
+def _start_collection():
+    values = st.session_state
+    try:
+        minutes = values.schedule_interval * (60 if values.schedule_unit == "小时" else 1)
+        plan = Schedule(tuple(values.schedule_devices), minutes, values.schedule_seed.strip(),
+                        values.schedule_shots, values.schedule_mode)
+        collector.start(plan, immediate=values.schedule_now)
+    except Exception as exc:
+        values.schedule_error = devices.safe_error(exc)
+
+
+@st.fragment(run_every=5)
+def _schedule_panel(device_names, connected):
+    status = collector.status()
+    plan = status["plan"]
+    st.subheader("定时采集")
+    st.caption("同一仪表盘进程共享一个计划。关闭网页后仍会采集，退出仪表盘进程后计划结束。")
+    error = st.session_state.pop("schedule_error", None)
+    if error:
+        st.error(error)
+    if status["running"] or status["active"]:
+        current = status["current"]
+        if not status["running"]:
+            st.warning("正在收尾，已停止后续提交。当前任务结束后可重新启动。")
+        elif current:
+            st.info(f"正在采集 {current}")
+        elif status["active"]:
+            st.info("等待下一台设备")
+        else:
+            st.success("计划运行中，等待下次采集")
+        if status["next_run"]:
+            st.write(f"下次采集时间（UTC）　{status['next_run']:%Y-%m-%d %H:%M:%S}")
+        st.text(f"采集设备　{'、'.join(plan.backends)}\n固定种子　{plan.seed}")
+        st.caption(f"每 {plan.minutes} 分钟 · 每条线路 {plan.shots} shots · {DISPLAY_VALUES[plan.mode]}")
+        st.button("停止定时采集", on_click=collector.stop, disabled=not status["running"],
+                  key="schedule_stop", type="primary")
+        st.caption("停止后不再提交新任务。已提交的云端任务继续执行，收取结果后结束。")
+    else:
+        if plan:
+            st.success("定时采集已停止。")
+        st.caption("选择一台或多台设备，各轮使用同一个固定种子。")
+        names = st.multiselect("采集设备", device_names, placeholder="请选择真机", key="schedule_devices")
+        interval, unit, seed_col = st.columns([1, 1, 2])
+        minutes = plan.minutes if plan else 720
+        use_hours = minutes % 60 == 0
+        interval.number_input("采集间隔", min_value=1, value=minutes // 60 if use_hours else minutes,
+                              step=1, key="schedule_interval")
+        unit.selectbox("间隔单位", ["小时", "分钟"], index=0 if use_hours else 1, key="schedule_unit")
+        default_seed = plan.seed if plan else os.getenv("QDNA_SEED") or "qdna-baseline-01"
+        seed = seed_col.text_input("固定种子", value=default_seed, key="schedule_seed")
+        sampling, submit = st.columns(2)
+        sampling.slider("每条线路采样次数", 256, 1024, plan.shots if plan else 1024, 64, key="schedule_shots")
+        mode = submit.selectbox("定时提交方式", ["batch", "per_circuit"],
+                                index=1 if plan and plan.mode == "per_circuit" else 0,
+                                format_func=DISPLAY_VALUES.get, key="schedule_mode")
+        now = st.checkbox("启动后立即采集首轮", key="schedule_now")
+        if not connected or not device_names:
+            st.warning("未连接可用真机，请检查连接设置后刷新页面。")
+        if names:
+            jobs = len(names) * (1 if mode == "batch" else 12)
+            timing = "立即采集首轮" if now else "等待一个间隔后采集首轮"
+            st.info(f"{timing}。每轮依次采集 {len(names)} 台设备，预计提交 {jobs} 个真机任务，持续消耗额度。")
+        st.button("启动定时采集", key="schedule_start", type="primary", on_click=_start_collection,
+                  disabled=not connected or not names or not seed.strip())
+    if status["history"]:
+        st.markdown("**最近采集记录**")
+        st.dataframe(pd.DataFrame(status["history"]), hide_index=True, use_container_width=True)
+
+
 # -------------------- UI --------------------
 st.set_page_config(page_title="QDNA-ID 量子设备认证仪表盘", layout="wide")
 
@@ -329,8 +399,6 @@ options = ["（自动选择）"] + [d["name"] for d in devs]
 pick = st.sidebar.selectbox("选择设备", options)
 if submission_mode == "batch":
     st.sidebar.caption("一次提交 12 条线路，共用一个任务编号；返回不完整时保留任务并停止。")
-    if pick in ("（自动选择）", "PQPUMESH8"):
-        st.sidebar.warning("PQPUMESH8 最近批量实测仅返回首条结果，尚未通过完整性验证；再次提交仍可能消耗额度。")
 if st.sidebar.button("运行实验"):
     backend = None if pick == "（自动选择）" else pick
     try:
@@ -354,9 +422,12 @@ if st.sidebar.button("运行实验"):
 st.markdown("---")
 
 # Tabs
-tab_overview, tab_analytics, tab_compare, tab_fingerprint, tab_verify = st.tabs(
-    ["总览", "时序分析", "设备比较", "指纹与识别", "完整性验证"]
+tab_overview, tab_schedule, tab_analytics, tab_compare, tab_fingerprint, tab_verify = st.tabs(
+    ["总览", "定时任务", "时序分析", "设备比较", "指纹与识别", "完整性验证"]
 )
+
+with tab_schedule:
+    _schedule_panel([d["name"] for d in devs], token_present)
 
 # -------------------- Overview --------------------
 with tab_overview:
