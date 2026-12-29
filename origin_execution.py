@@ -41,13 +41,15 @@ def normalize_counts(counts_list, expected: int, shots: int) -> list[dict[str, i
     return out
 
 
-def wait_for_result(job, *, timeout: float, poll_interval: float):
-    if not math.isfinite(timeout) or timeout <= 0:
+def wait_for_result(job, *, timeout=None, poll_interval=5, stop_event=None, imported=None):
+    if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
         raise ValueError("timeout must be finite and positive")
     if not math.isfinite(poll_interval) or poll_interval <= 0:
         raise ValueError("poll_interval must be finite and positive")
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
+        if imported and imported():
+            raise InterruptedError("已收到手动补传结果，停止本地轮询。")
         result = job.query(keys=RESULT_KEYS)
         status = result.job_status()
         if status == JobStatus.FINISHED:
@@ -57,10 +59,15 @@ def wait_for_result(job, *, timeout: float, poll_interval: float):
                                + devices.safe_error(RuntimeError(result.error_message())))
         if status not in (JobStatus.WAITING, JobStatus.COMPUTING, JobStatus.QUEUING):
             raise RuntimeError(f"QCloud job {job.job_id()} has unexpected status {status}.")
-        remaining = deadline - time.monotonic()
+        remaining = poll_interval if deadline is None else deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"QCloud job {job.job_id()} still pending; resume the saved job, do not resubmit.")
-        time.sleep(min(poll_interval, remaining))
+        delay = min(poll_interval, remaining)
+        if stop_event is None:
+            time.sleep(delay)
+        else:
+            if stop_event.wait(delay):
+                raise InterruptedError("已停止本地等待，云端任务未取消，可通过检查点恢复。")
 
 
 def _submit(backend, programs, shots, options, stop_event):
@@ -69,20 +76,26 @@ def _submit(backend, programs, shots, options, stop_event):
     return backend.run(programs, shots, options)
 
 
-def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
-            job_ids=None, on_submitted=None, stop_event=None):
+def execute(backend_name, circuits, shots, qubits, *, timeout=None, poll_interval=5,
+            job_ids=None, on_submitted=None, stop_event=None, imports=None, imported=None):
     service = devices.get_runtime_service()
     saved_ids = list(job_ids or [None] * len(circuits))
     if len(saved_ids) != len(circuits):
         raise ValueError("Saved job IDs must align with the circuit list.")
     options = QCloudOptions(**EXECUTION_OPTIONS, specified_block=qubits)
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     counts, tasks = [], []
     # Explicit compatibility mode: each circuit has its own durable job ID.
     # Never invoke this as an automatic fallback from an incomplete batch.
     for index, circuit in enumerate(circuits):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if imported and imported():
+            raise InterruptedError("收到补传文件，停止后续提交。")
+        if imports and index in imports:
+            counts.extend(imports[index]["counts"])
+            tasks.append(imports[index]["tasks"][0])
+            continue
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
             raise TimeoutError("Session polling deadline reached; resume saved circuit jobs.")
         if saved_ids[index]:
             job = QCloudJob(saved_ids[index])
@@ -91,7 +104,8 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
             saved_ids[index] = job.job_id()
             if on_submitted:
                 on_submitted(index, job.job_id())
-        result = wait_for_result(job, timeout=remaining, poll_interval=poll_interval)
+        result = wait_for_result(job, timeout=remaining, poll_interval=poll_interval,
+                                 stop_event=stop_event, imported=imported)
         counts.extend(normalize_counts(result.get_counts_list(DataBase.Binary), 1, shots))
         task = {"circuit_index": index, "job_id": job.job_id(), "job_status": "FINISHED"}
         for field in ("mapping_qprog", "mapping_qubit", "src_qubits", "target_cbits", "measure_qubits"):
@@ -106,11 +120,13 @@ def execute(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interva
                 "physical_qubits_requested": qubits,
                 "options": dict(EXECUTION_OPTIONS, specified_block=qubits),
                 "bit_order": "c1c0", "counts_source": "raw_integer_counts"}
+    if imports:
+        metadata["counts_source"] = "mixed_cloud_and_manual"
     return counts, metadata
 
 
-def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_interval=5,
-                  job_id=None, on_submitted=None, stop_event=None):
+def execute_batch(backend_name, circuits, shots, qubits, *, timeout=None, poll_interval=5,
+                  job_id=None, on_submitted=None, stop_event=None, imported=None):
     """One native cloud job for the entire ordered circuit list.
 
     Never retry a submission or fall back to per-circuit paid jobs. A successful
@@ -118,7 +134,8 @@ def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_i
     """
     if not circuits:
         raise ValueError("Cannot submit an empty circuit batch.")
-    if not math.isfinite(timeout) or timeout <= 0 or not math.isfinite(poll_interval) or poll_interval <= 0:
+    if ((timeout is not None and (not math.isfinite(timeout) or timeout <= 0))
+            or not math.isfinite(poll_interval) or poll_interval <= 0):
         raise ValueError("timeout and poll_interval must be finite and positive")
     service = devices.get_runtime_service()
     if job_id:
@@ -128,12 +145,12 @@ def execute_batch(backend_name, circuits, shots, qubits, *, timeout=1800, poll_i
         job = _submit(service.backend(backend_name), [c.program for c in circuits], shots, options, stop_event)
         if on_submitted:
             on_submitted(0, job.job_id())
-    result = wait_for_result(job, timeout=timeout, poll_interval=poll_interval)
+    result = wait_for_result(job, timeout=timeout, poll_interval=poll_interval,
+                             stop_event=stop_event, imported=imported)
     returned = result.get_counts_list(DataBase.Binary)
     if len(returned) != len(circuits):
-        raise RuntimeError(f"Batch job {job.job_id()} returned {len(returned)}/{len(circuits)} count vectors. "
-                           "No results were duplicated and no replacement jobs were submitted. "
-                           "Resume this job to query again or contact the platform about incomplete batch output.")
+        raise RuntimeError(f"批量任务 {job.job_id()} 已结束，只收到 {len(returned)}/{len(circuits)} 份计数。"
+                           "请在“结果补传”上传同一任务的完整 JSON。未补交付费任务。")
     counts = normalize_counts(returned, len(circuits), shots)
     batch_metadata = {}
     for field in ("mapping_qprog", "mapping_qubit", "src_qubits", "target_cbits", "measure_qubits"):

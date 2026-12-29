@@ -15,6 +15,7 @@ Streamlit dashboard (hardware-first):
 import os
 import json
 import datetime as dt
+from pathlib import Path
 from typing import List, Dict, Any, Tuple
 
 import streamlit as st
@@ -23,7 +24,7 @@ import numpy as np
 
 import devices
 from config import Schedule, collector
-from challenge import run_session_on_hardware
+from challenge import import_results, read_checkpoint, run_session_on_hardware
 from verification import verify as verify_triple
 from crypto import load_hmac_key
 
@@ -69,6 +70,7 @@ DISPLAY_LABELS = {
     "batch_size": "批量线路数", "batch_metadata": "批量任务元数据", "result_index": "结果索引",
     "physical_qubits_requested": "请求的物理比特", "options": "执行选项", "bit_order": "位序",
     "counts_source": "计数来源", "mapping_qprog": "映射后的线路", "mapping_qubit": "比特映射",
+    "subtask_id": "子任务编号", "export_sha256": "补传文件 SHA-256", "result_origin": "结果来源",
     "src_qubits": "源比特", "target_cbits": "目标经典比特", "measure_qubits": "测量比特",
     "missing_metadata": "未返回的元数据", "chip_id": "芯片编号", "num_qubits": "比特数",
     "available_qubits": "可用比特", "topology": "连接拓扑", "basic_gates": "原生门集",
@@ -83,6 +85,9 @@ DISPLAY_VALUES = {
     "no_public_key": "缺少公钥", "embedded_pem": "内嵌公钥", "env_path": "环境变量指定的公钥",
     "sign_json_path": "签名记录指定的公钥", "files_missing": "缺少会话文件",
     "FINISHED": "已完成", "per_circuit": "逐线路提交", "batch": "原生批量提交", "raw_integer_counts": "原始整数计数",
+    "manual_export": "手动补传", "manual_probability_counts": "由导出概率与采样次数还原",
+    "manual_integer_counts": "导出文件中的整数计数", "mixed_cloud_and_manual": "云端计数与补传结果",
+    "manual_mixed": "补传计数和概率还原结果",
     "public_poc_12_circuits": "公开 PoC 的 12 条线路", "originq": "本源量子",
     "originq_qcloud": "本源量子云", "unavailable": "不可用",
     "CHSH correlation witness; not remote hardware certification": "CHSH 相关性见证，不构成远程硬件真实性认证",
@@ -285,7 +290,7 @@ def _schedule_panel(device_names, connected):
         st.caption(f"每 {plan.minutes} 分钟 · 每条线路 {plan.shots} shots · {DISPLAY_VALUES[plan.mode]}")
         st.button("停止定时采集", on_click=collector.stop, disabled=not status["running"],
                   key="schedule_stop", type="primary")
-        st.caption("停止后不再提交新任务。已提交的云端任务继续执行，收取结果后结束。")
+        st.caption("停止后结束本地轮询，不再提交新任务。已提交的云端任务不会取消，可稍后恢复或补传。")
     else:
         if plan:
             st.success("定时采集已停止。")
@@ -316,6 +321,49 @@ def _schedule_panel(device_names, connected):
     if status["history"]:
         st.markdown("**最近采集记录**")
         st.dataframe(pd.DataFrame(status["history"]), hide_index=True, use_container_width=True)
+
+
+def _import_panel():
+    st.subheader("补传本源量子任务结果")
+    st.caption("从平台下载已完成任务的 JSON。这里仅在本地核对和存档，不会提交新任务。")
+    archived = st.checkbox("同时显示已归档会话（仅核对，不覆盖）")
+    choices = {}
+    for path in sorted(Path("qdna_jobs").glob("QDNAID*.json"), reverse=True):
+        try:
+            pending = read_checkpoint(path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        stored = pending.get("state") == "stored"
+        if stored and not archived:
+            continue
+        ids = [job for job in pending["job_ids"] if job]
+        status = "已归档" if stored else "待补传"
+        label = f"{status} · {pending['backend']} · {path.stem} · {ids[0]}"
+        choices[label] = (path, pending)
+    if not choices:
+        st.info("本机暂无可补传的任务。请在保存原任务检查点的服务器上操作。")
+        return
+    chosen = st.selectbox("选择目标会话", list(choices), index=None, placeholder="按会话编号、任务编号或设备查找")
+    if not chosen:
+        return
+    path, pending = choices[chosen]
+    ids = pending["job_ids"]
+    st.write(f"{DISPLAY_VALUES[pending['submission_mode']]} · 每条线路 {pending['shots']} shots")
+    if len(ids) > 1:
+        st.text("\n".join(f"线路 {i + 1}　{job or '尚未提交'}" for i, job in enumerate(ids)))
+        st.caption("可逐个或一次上传多个已提交任务的文件。未收齐时仅暂存，不会补交剩余线路。")
+    else:
+        st.caption("请上传包含全部 12 条子任务的同一份 JSON。")
+    files = st.file_uploader("选择结果文件", type=["json"], accept_multiple_files=True,
+                             key=f"upload_{path.stem}")
+    if st.button("核对已有结果" if pending.get("state") == "stored" else "校验并补传",
+                 disabled=not files, type="primary"):
+        try:
+            message = import_results(path, (file.getvalue() for file in files))
+        except Exception as exc:
+            st.error(devices.safe_error(exc))
+        else:
+            st.success(message)
 
 
 # -------------------- UI --------------------
@@ -399,10 +447,12 @@ options = ["（自动选择）"] + [d["name"] for d in devs]
 pick = st.sidebar.selectbox("选择设备", options)
 if submission_mode == "batch":
     st.sidebar.caption("一次提交 12 条线路，共用一个任务编号；返回不完整时保留任务并停止。")
+    if pick == "PQPUMESH8":
+        st.sidebar.warning("该设备曾仅返回 1/12 份计数。可选择逐线路提交，或在平台导出完整结果后补传。")
 if st.sidebar.button("运行实验"):
     backend = None if pick == "（自动选择）" else pick
     try:
-        with st.spinner("正在向本源量子真机提交线路……"):
+        with st.spinner("正在等待云端任务完成，无默认超时。如需补传，可另开一个仪表盘页面。"):
             out = run_session_on_hardware(backend=backend, shots=shots, seed=fixed_seed or None,
                                           submission_mode=submission_mode)
     except Exception as exc:
@@ -422,9 +472,12 @@ if st.sidebar.button("运行实验"):
 st.markdown("---")
 
 # Tabs
-tab_overview, tab_schedule, tab_analytics, tab_compare, tab_fingerprint, tab_verify = st.tabs(
-    ["总览", "定时任务", "时序分析", "设备比较", "指纹与识别", "完整性验证"]
+tab_overview, tab_schedule, tab_import, tab_analytics, tab_compare, tab_fingerprint, tab_verify = st.tabs(
+    ["总览", "定时任务", "结果补传", "时序分析", "设备比较", "指纹与识别", "完整性验证"]
 )
+
+with tab_import:
+    _import_panel()
 
 with tab_schedule:
     _schedule_panel([d["name"] for d in devs], token_present)

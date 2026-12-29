@@ -70,5 +70,8 @@ docker compose exec dashboard python /app/challenge.py --list
 
 容器使用 `unless-stopped`，Docker 服务开机启动时可重启仪表盘。关闭网页或 SSH 隧道不影响采集。
 当前定时计划只保存在进程内，容器重启后需在“定时任务”页重新启动。
-更新或停止前请先在页面停止采集并等待在途任务完成。实验和检查点保存在宿主机 `qdna_data/`，
+更新或停止前请先在页面停止采集。已提交的任务可在更新后继续查询或补传。
+新版离线包可解压到原部署目录的上级目录，保留原有 `.env` 与 `qdna_data/`，再运行 `bash deploy/rocky.sh`。
+在“结果补传”页选择原任务并上传完整 JSON。任务默认不限时等待，平台已结束的残缺任务不会继续轮询。
+实验、检查点和补传文件保存在宿主机 `qdna_data/`，
 请单独备份该目录和 `.env`。无需另行启动 `config.py`。

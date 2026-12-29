@@ -8,6 +8,7 @@
 !devices.py
 !features.py
 !origin_execution.py
+!result_import.py
 !seed.py
 !storage.py
 !verification.py

@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt && python -m pip check
 COPY app.py challenge.py circuits.py config.py crypto.py devices.py features.py \
-     origin_execution.py seed.py storage.py verification.py LICENSE ./
+     origin_execution.py result_import.py seed.py storage.py verification.py LICENSE ./
 RUN python -c "import challenge, config, origin_execution"
 
 FROM runtime AS test
